@@ -29,9 +29,9 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | C-LAB-23 | DBA | Lab monitor hằng ngày | Xong |
 | C-TUN-02 | DBA | Tuning tham số bộ nhớ | Xong |
 | C-TUN-03 | DBA | Tuning phần cứng & OS | Xong |
-| C-TUN-04 | DBA | Đọc AWR/ASH/ADDM | Chờ |
-| C-TUN-05 | DBA | Wait events | Chờ |
-| C-GLO-01 | DBA | Thuật ngữ A-M | Chờ |
+| C-TUN-04 | DBA | Đọc AWR/ASH/ADDM | Xong |
+| C-TUN-05 | DBA | Wait events | Xong |
+| C-GLO-01 | DBA | Thuật ngữ A-M | Xong |
 | C-GLO-02 | DBA | Thuật ngữ N-Z | Chờ |
 
 ## Đợt 2: UI/UX (chờ Tai duyệt)
@@ -46,7 +46,7 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | D-01 | Dev | Xóa dist/dump khi build local + CI quét nội dung | Xong |
 | D-02 | Dev | Siết RLS (email_confirmed_at, revoke anon) | Xong |
 | D-03 | Dev | Đồng bộ: bỏ tích/bỏ sao không bị hồi lại; Roadmap/Today đồng bộ khi mở | Xong |
-| D-04 | Dev | Đẩy tiến độ khi rời trang, báo lỗi đồng bộ | Chờ |
+| D-04 | Dev | Đẩy tiến độ khi rời trang, báo lỗi đồng bộ | Xong |
 | D-05 | Dev | Thi mô phỏng không mất bài khi tải lại trang | Chờ |
 | D-06 | Dev | Đề thi chia theo chủ đề | Chờ |
 | D-07 | Dev | Score Report: nút ôn câu sai + link bài học chủ đề yếu | Chờ |
@@ -58,6 +58,7 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | D-13 | Dev | Hộp thoại End Exam giữ focus, Esc, phím tắt | Chờ |
 | D-14 | Dev | CI dừng nếu thiếu biến Supabase | Chờ |
 | D-15 | Dev | Test cho mergeProgress, buildExam | Chờ |
+| D-17 | Dev | Lần đồng bộ đầu ở trang luyện đề không ghi đè câu vừa trả lời (SYNC-07) | Chờ |
 | D-16 | Dev | Cập nhật skill (bỏ Cloudflare), thêm build_banks.sh | Chờ |
 
 ## Đợt 2: Ngân hàng câu hỏi
