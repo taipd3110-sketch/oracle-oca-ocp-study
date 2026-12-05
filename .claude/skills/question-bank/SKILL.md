@@ -9,6 +9,6 @@ description: How the exam question banks are parsed, merged, flagged and stored;
 - `parse.py <exam> <source>[!] files…`: `!` = chỉ nhận dòng bắt đầu câu hỏi có tiền tố (NO., Q, QUESTION, Question #).
 - `merge.py out in1 in2…`: nguồn đầu thắng (đặt nguồn có giải thích trước), gộp trùng bằng so khớp ≥ 0.85, ghi `altAnswers` và cờ `answer-conflict` khi đáp án khác nhau, gán `topic` theo regex.
 - Cờ: `no-answer`, `answer-count-mismatch`, `answer-not-in-options`, `few-options`, `possible-missing-exhibit`, `answer-conflict`.
-- Schema một câu: `{id, exam, sources[{source,num}], stem, options[{key,text}], answer[], multi, explanation, flags[], topic, altAnswers?, reviewed?, note?}`.
+- Schema một câu: `{id, exam, sources[{source,num}], stem, options[{key,text}], answer[], multi, explanation, flags[], topic, altAnswers?, note?, noteBy? ('ai'|'human'), reviewed?}`. `note` = giải thích tiếng Việt (UI hiện trước giải thích nguồn, badge "AI" khi `noteBy: 'ai'`, "Đã rà soát" khi `reviewed: true`).
 - Câu hỏi CHỈ nằm trong `public/dump/`, được middleware Cloudflare Access bảo vệ. Không import JSON này vào component hay trang công khai.
-- Khi DBA rà soát: sửa `answer`, thêm `note` (giải thích tiếng Việt, ghi "AI" nếu do AI viết), đặt `reviewed: true`, bỏ cờ đã xử lý. Lưu vào `scripts/parse-dumps/overrides/<exam>.json` dạng `{id: {answer?, note?, topic?}}` để chạy lại pipeline không mất.
+- Khi DBA rà soát: sửa `answer`, thêm `note` (giải thích tiếng Việt, ghi "AI" nếu do AI viết), đặt `reviewed: true`, bỏ cờ đã xử lý. Lưu vào `scripts/parse-dumps/overrides/<exam>.json` dạng `{id: {answer?, note?, noteBy?, reviewed?, topic?}}` (xem `overrides/README.md`); `merge.py` tự áp file này nếu có, để chạy lại pipeline không mất.

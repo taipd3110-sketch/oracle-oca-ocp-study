@@ -3,7 +3,7 @@
 Usage: python3 -I merge.py <out.json> <in1.json> [<in2.json> ...]
 Earlier inputs win as the canonical text (put the source with explanations first).
 """
-import json, re, sys
+import json, os, re, sys
 from difflib import SequenceMatcher
 
 TOPICS = [
@@ -45,6 +45,74 @@ def topic(q):
     return 'general'
 
 
+def absorb(hit, q):
+    """Fold duplicate q into hit: union sources, map/compare answers, fill gaps."""
+    hit['sources'] += q['sources']
+    # map answer letters via option text when option order differs
+    other = {o['key']: norm(o['text']) for o in q['options']}
+    mine = {norm(o['text']): o['key'] for o in hit['options']}
+    mapped = sorted(mine.get(other.get(k, ''), '?') for k in q['answer'])
+    if q['answer'] and hit['answer'] and mapped != hit['answer'] and '?' not in mapped:
+        hit.setdefault('altAnswers', []).append({'source': q['sources'][0]['source'], 'answer': mapped})
+        if 'answer-conflict' not in hit['flags']:
+            hit['flags'].append('answer-conflict')
+    if not hit['answer'] and q['answer'] and '?' not in mapped:
+        hit['answer'] = mapped; hit['flags'] = [f for f in hit['flags'] if f != 'no-answer']
+    for alt in q.get('altAnswers', []):  # q's own conflicts, re-keyed to hit's options
+        m = sorted(mine.get(other.get(k, ''), '?') for k in alt['answer'])
+        if '?' not in m and m != hit['answer'] and {'source': alt['source'], 'answer': m} not in hit.get('altAnswers', []):
+            hit.setdefault('altAnswers', []).append({'source': alt['source'], 'answer': m})
+            if 'answer-conflict' not in hit['flags']:
+                hit['flags'].append('answer-conflict')
+    if not hit['explanation'] and q['explanation']:
+        hit['explanation'] = q['explanation']
+
+
+def same_question(a, b):
+    return norm(a['stem']) == norm(b['stem']) and \
+        sorted(norm(o['text']) for o in a['options']) == sorted(norm(o['text']) for o in b['options'])
+
+
+def unique_ids(merged):
+    """Ids hash a truncated key, so distinct entries can collide. Merge true duplicates,
+    suffix the rest deterministically (-2, -3, ...); non-colliding ids stay unchanged."""
+    out, by_id = [], {}
+    for q in merged:
+        twin = next((m for m in by_id.get(q['id'], []) if same_question(m, q)), None)
+        if twin:
+            absorb(twin, q)
+            continue
+        group = by_id.setdefault(q['id'], [])
+        if group:
+            base, n = q['id'], len(group) + 1
+            while f'{base}-{n}' in by_id:
+                n += 1
+            q['id'] = f'{base}-{n}'
+            by_id[q['id']] = []
+        group.append(q)
+        out.append(q)
+    return out
+
+
+OVERRIDE_KEYS = ('answer', 'note', 'noteBy', 'reviewed', 'topic')
+
+
+def apply_overrides(merged, exam):
+    """Apply scripts/parse-dumps/overrides/<exam>.json (see overrides/README.md) if it exists."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'overrides', exam + '.json')
+    if not os.path.exists(path):
+        return
+    by_id = {q['id']: q for q in merged}
+    for qid, ov in json.load(open(path, encoding='utf-8')).items():
+        q = by_id.get(qid)
+        if q is None:
+            print('WARN override: unknown id', qid); continue
+        for k in OVERRIDE_KEYS:
+            if k in ov:
+                q[k] = ov[k]
+    print('overrides applied from', path)
+
+
 def main(out, *inputs):
     merged = []
     for path in inputs:
@@ -56,25 +124,16 @@ def main(out, *inputs):
                         and SequenceMatcher(None, m['_sig'], s).ratio() > 0.85:
                     hit = m; break
             if hit:
-                hit['sources'] += q['sources']
-                # map answer letters via option text when option order differs
-                other = {o['key']: norm(o['text']) for o in q['options']}
-                mine = {norm(o['text']): o['key'] for o in hit['options']}
-                mapped = sorted(mine.get(other.get(k, ''), '?') for k in q['answer'])
-                if q['answer'] and hit['answer'] and mapped != hit['answer'] and '?' not in mapped:
-                    hit.setdefault('altAnswers', []).append({'source': q['sources'][0]['source'], 'answer': mapped})
-                    if 'answer-conflict' not in hit['flags']:
-                        hit['flags'].append('answer-conflict')
-                if not hit['answer'] and q['answer'] and '?' not in mapped:
-                    hit['answer'] = mapped; hit['flags'] = [f for f in hit['flags'] if f != 'no-answer']
-                if not hit['explanation'] and q['explanation']:
-                    hit['explanation'] = q['explanation']
+                absorb(hit, q)
             else:
                 q['_sig'] = s
                 merged.append(q)
+    merged = unique_ids(merged)
     for q in merged:
         q.pop('_sig')
         q['topic'] = topic(q)
+    if merged:
+        apply_overrides(merged, merged[0]['exam'])
     json.dump(merged, open(out, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     from collections import Counter
     print(out, 'total', len(merged), 'dupes-merged', sum(len(q['sources']) - 1 for q in merged),
