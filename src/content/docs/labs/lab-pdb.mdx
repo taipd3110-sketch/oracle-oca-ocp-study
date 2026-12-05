@@ -1,0 +1,506 @@
+---
+title: "Lab 22 · Multitenant: CDB và PDB"
+description: Kiểm tra container, tạo PDB từ seed, các chế độ OPEN và SAVE STATE, common/local user và role, hot clone, unplug/plug (kể cả AS CLONE), nhắc refreshable clone và snapshot carousel, cấu hình cổng EM Express rồi dọn dẹp. Khoảng 75 phút.
+sidebar:
+  order: 22
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~75 phút · **Bài học:** [/lessons/ocp/06-multitenant/](/lessons/ocp/06-multitenant/) · **Cheat-sheet:** [/commands/multitenant-pdb/](/commands/multitenant-pdb/) · **Chủ đề thi:** 1Z0-083 – Creating and Managing CDBs and PDBs
+
+## Mục tiêu
+
+- Biết mình đang ở container nào (`SHOW CON_NAME`, `CON_ID`) và đọc `V$PDBS`, `CDB_PDBS`.
+- Tạo PDB mới từ `PDB$SEED` theo hai cách đặt tên file: `FILE_NAME_CONVERT` và OMF (`CREATE_FILE_DEST`).
+- Mở/đóng PDB ở các chế độ READ WRITE, READ ONLY, RESTRICTED; dùng `ALL` và `ALL EXCEPT`; giữ trạng thái sau restart bằng `SAVE STATE`.
+- Phân biệt common user/role (tiền tố `C##`, `CONTAINER=ALL`) và local user/role.
+- Clone PDB cục bộ khi nguồn vẫn đang READ WRITE (hot clone, có từ 12.2).
+- Unplug PDB ra file XML, kiểm tra bằng `DBMS_PDB.CHECK_PLUG_COMPATIBILITY`, plug lại (NOCOPY) và plug thêm một bản `AS CLONE`.
+- Nắm khái niệm refreshable clone và PDB snapshot carousel.
+- Cấu hình cổng HTTPS cho EM Express ở CDB$ROOT và ở PDB.
+
+## Chuẩn bị
+
+- Oracle Linux 7/8, Oracle Database 19c, CDB `ORCLCDB` tạo bằng DBCA, PDB `ORCLPDB1` đang mở, OS user `oracle`.
+- Giả định đường dẫn datafile mặc định của DBCA: `/u01/app/oracle/oradata/ORCLCDB/` (seed nằm trong thư mục con `pdbseed/`). Nếu khác, chạy truy vấn ở bước 1 rồi thay đường dẫn tương ứng.
+- Đủ khoảng 3 GB trống trên đĩa cho ba PDB thử nghiệm (`PDB2`, `PDB3`, `PDB4`).
+- Script gốc trong tài liệu 12c dùng tên `pdb1`, `pdb2` và cổng EM Express 5500; lab này giữ ý tưởng đó nhưng tạo PDB riêng để không đụng vào ORCLPDB1.
+
+<Aside>
+**Bản quyền Multitenant trên 19c:** từ 19c, Enterprise Edition được tạo tối đa **3 PDB do người dùng tạo** trong một CDB mà không cần mua Multitenant option. Lab này có lúc tồn tại ORCLPDB1 + 3 PDB thử nghiệm, nên chỉ chạy trên máy lab cá nhân. Trên 12c, quá 1 PDB là đã cần Multitenant option.
+</Aside>
+
+## Các bước
+
+### Phần A – Định vị trong CDB
+
+<Steps>
+
+1. **Xem mình đang ở container nào và danh sách PDB**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> SHOW CON_NAME
+   SQL> SHOW CON_ID
+   SQL> SELECT con_id, name, open_mode, restricted FROM v$pdbs ORDER BY con_id;
+   SQL> SELECT name, cdb, con_id FROM v$database;
+   ```
+
+   Kết quả mong đợi (rút gọn):
+
+   ```text
+   CON_NAME
+   ------------------------------
+   CDB$ROOT
+
+       CON_ID NAME       OPEN_MODE  RES
+   ---------- ---------- ---------- ---
+            2 PDB$SEED   READ ONLY  NO
+            3 ORCLPDB1   READ WRITE NO
+
+   NAME      CDB     CON_ID
+   --------- --- ----------
+   ORCLCDB   YES          0
+   ```
+
+   CON_ID 0 nghĩa là dòng thuộc về toàn CDB, 1 là CDB$ROOT, 2 luôn là PDB$SEED, từ 3 trở đi là PDB của người dùng.
+
+2. **Xem file của từng container và tham số liên quan**
+
+   ```sql
+   SQL> SELECT con_id, file_name FROM cdb_data_files ORDER BY con_id;
+   SQL> SHOW PARAMETER db_create_file_dest
+   SQL> SELECT property_value FROM database_properties
+     2  WHERE property_name = 'LOCAL_UNDO_ENABLED';
+   SQL> ARCHIVE LOG LIST
+   ```
+
+   Ghi lại: đường dẫn thư mục `pdbseed/`, giá trị `DB_CREATE_FILE_DEST` (thường rỗng với DBCA mặc định), `LOCAL_UNDO_ENABLED` (mặc định `TRUE` trên 19c) và chế độ archivelog. Hai giá trị cuối quyết định có hot clone được ở Phần D hay không.
+
+</Steps>
+
+### Phần B – Tạo PDB từ seed và các chế độ mở
+
+<Steps>
+
+1. **Tạo PDB2 bằng FILE_NAME_CONVERT**
+
+   ```bash
+   $ mkdir -p /u01/app/oracle/oradata/ORCLCDB/pdb2
+   ```
+
+   ```sql
+   SQL> CREATE PLUGGABLE DATABASE pdb2
+     2    ADMIN USER pdb2adm IDENTIFIED BY oracle_4U ROLES = (DBA)
+     3    DEFAULT TABLESPACE users
+     4      DATAFILE '/u01/app/oracle/oradata/ORCLCDB/pdb2/users01.dbf' SIZE 50M AUTOEXTEND ON
+     5    FILE_NAME_CONVERT = ('/u01/app/oracle/oradata/ORCLCDB/pdbseed/',
+     6                         '/u01/app/oracle/oradata/ORCLCDB/pdb2/');
+   ```
+
+   Kết quả mong đợi: `Pluggable database created.` PDB mới ở trạng thái `MOUNTED`. Oracle copy datafile của seed, tạo user `PDB2ADM` (local user) và cấp role local `PDB_DBA`; mệnh đề `ROLES = (DBA)` cấp thêm role DBA cho PDB_DBA. Seed của DBCA không có tablespace USERS, nên mệnh đề `DEFAULT TABLESPACE` tạo luôn USERS và đặt làm tablespace mặc định của PDB.
+
+   Cách khác không cần chỉ đường dẫn (OMF), chỉ để tham khảo, không chạy cùng lúc:
+
+   ```sql
+   SQL> CREATE PLUGGABLE DATABASE pdb2
+     2    ADMIN USER pdb2adm IDENTIFIED BY oracle_4U
+     3    DEFAULT TABLESPACE users
+     4    CREATE_FILE_DEST = '/u01/app/oracle/oradata';
+   ```
+
+   Nếu đã đặt `DB_CREATE_FILE_DEST` ở CDB thì bỏ luôn `CREATE_FILE_DEST`. Cũng có thể đặt `ALTER SESSION SET pdb_file_name_convert = '...','...'` thay cho mệnh đề `FILE_NAME_CONVERT`.
+
+2. **Mở PDB2 lần đầu ở READ WRITE**
+
+   ```sql
+   SQL> ALTER PLUGGABLE DATABASE pdb2 OPEN;
+   SQL> SELECT name, open_mode, restricted FROM v$pdbs WHERE name = 'PDB2';
+   SQL> SELECT pdb_name, status FROM cdb_pdbs WHERE pdb_name = 'PDB2';
+   ```
+
+   Kết quả mong đợi: `PDB2  READ WRITE  NO`, `CDB_PDBS.STATUS = NORMAL`. Lần mở đầu tiên bắt buộc là READ WRITE để Oracle hoàn tất việc khởi tạo (trước đó status là `NEW`).
+
+3. **Thử các chế độ READ ONLY và RESTRICTED**
+
+   ```sql
+   SQL> ALTER PLUGGABLE DATABASE pdb2 CLOSE IMMEDIATE;
+   SQL> ALTER PLUGGABLE DATABASE pdb2 OPEN READ ONLY;
+   SQL> SELECT name, open_mode FROM v$pdbs WHERE name = 'PDB2';
+
+   SQL> ALTER PLUGGABLE DATABASE pdb2 OPEN READ WRITE FORCE;
+   SQL> SELECT name, open_mode FROM v$pdbs WHERE name = 'PDB2';
+
+   SQL> ALTER PLUGGABLE DATABASE pdb2 CLOSE IMMEDIATE;
+   SQL> ALTER PLUGGABLE DATABASE pdb2 OPEN RESTRICTED;
+   SQL> SELECT name, open_mode, restricted FROM v$pdbs WHERE name = 'PDB2';
+   ```
+
+   Kết quả mong đợi lần lượt: `READ ONLY`; `READ WRITE` (từ khóa `FORCE` chuyển chế độ mà không cần CLOSE trước); `READ WRITE  YES`. Ở RESTRICTED chỉ user có quyền `RESTRICTED SESSION` mới kết nối được.
+
+   Kiểm tra: kết nối thử bằng user không có quyền đó sẽ nhận `ORA-01035`. Mở lại bình thường:
+
+   ```sql
+   SQL> ALTER PLUGGABLE DATABASE pdb2 CLOSE IMMEDIATE;
+   SQL> ALTER PLUGGABLE DATABASE pdb2 OPEN;
+   ```
+
+4. **Thao tác nhiều PDB cùng lúc: danh sách, ALL, ALL EXCEPT**
+
+   ```sql
+   SQL> ALTER PLUGGABLE DATABASE orclpdb1, pdb2 OPEN READ ONLY FORCE;
+   SQL> ALTER PLUGGABLE DATABASE ALL EXCEPT orclpdb1 CLOSE IMMEDIATE;
+   SQL> SELECT name, open_mode FROM v$pdbs;
+   SQL> ALTER PLUGGABLE DATABASE ALL OPEN READ WRITE FORCE;
+   SQL> SELECT name, open_mode FROM v$pdbs;
+   ```
+
+   Kết quả mong đợi: sau lệnh thứ hai, PDB2 là `MOUNTED` còn ORCLPDB1 vẫn `READ ONLY`; sau lệnh cuối mọi PDB (trừ seed) là `READ WRITE`. `ALL` không bao giờ tác động lên PDB$SEED.
+
+5. **Giữ trạng thái mở sau khi restart CDB (SAVE STATE)**
+
+   ```sql
+   SQL> ALTER PLUGGABLE DATABASE pdb2 SAVE STATE;
+   SQL> SELECT con_name, instance_name, state FROM dba_pdb_saved_states;
+   ```
+
+   Kết quả mong đợi: dòng `PDB2  ORCLCDB  OPEN` (và có thể cả ORCLPDB1 nếu DBCA đã lưu sẵn).
+
+   Kiểm tra (chỉ làm trên máy lab):
+
+   ```sql
+   SQL> SHUTDOWN IMMEDIATE
+   SQL> STARTUP
+   SQL> SELECT name, open_mode FROM v$pdbs;
+   ```
+
+   PDB2 tự mở READ WRITE. Nếu không có saved state, sau `STARTUP` PDB nằm ở `MOUNTED`. Lưu ý: `SAVE STATE` chụp trạng thái **tại thời điểm chạy lệnh**; nếu PDB đang MOUNTED mà SAVE STATE thì sẽ không có dòng nào được lưu. Bỏ trạng thái bằng `ALTER PLUGGABLE DATABASE pdb2 DISCARD STATE;`.
+
+</Steps>
+
+### Phần C – Chuyển container, common và local user/role
+
+<Steps>
+
+1. **Chuyển qua lại giữa root và PDB**
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = pdb2;
+   SQL> SHOW CON_NAME
+   SQL> SELECT name FROM v$datafile;
+   SQL> ALTER SESSION SET CONTAINER = cdb$root;
+   SQL> SHOW CON_NAME
+   ```
+
+   Kết quả mong đợi: `PDB2` rồi `CDB$ROOT`. Trong PDB, `V$DATAFILE` chỉ hiện file của PDB đó. Ứng dụng thật nên kết nối qua service (`localhost:1521/pdb2`) thay vì `ALTER SESSION SET CONTAINER`.
+
+   ```bash
+   $ lsnrctl status | grep -i pdb2
+   ```
+
+   Mỗi PDB tự đăng ký một service cùng tên với listener.
+
+2. **Tạo common user và common role (ở CDB$ROOT)**
+
+   ```sql
+   SQL> SHOW PARAMETER common_user_prefix
+   SQL> CREATE USER c##labadmin IDENTIFIED BY oracle_4U CONTAINER = ALL;
+   SQL> CREATE ROLE c##lab_role CONTAINER = ALL;
+   SQL> GRANT CREATE SESSION, SELECT ANY DICTIONARY TO c##lab_role CONTAINER = ALL;
+   SQL> GRANT c##lab_role TO c##labadmin CONTAINER = ALL;
+   ```
+
+   Kết quả mong đợi: `common_user_prefix` là `C##`; user và role được tạo trong root và mọi PDB đang mở.
+
+   Thử lỗi cố ý để hiểu quy tắc:
+
+   ```sql
+   SQL> CREATE USER labuser IDENTIFIED BY oracle_4U;
+   -- ORA-65096: invalid common user or role name  (ở root không tạo được local user)
+   ```
+
+3. **Tạo local user và local role (trong PDB2)**
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = pdb2;
+   SQL> CREATE USER app1 IDENTIFIED BY oracle_4U CONTAINER = CURRENT;
+   SQL> CREATE ROLE app_role;
+   SQL> GRANT CREATE SESSION, CREATE TABLE TO app_role;
+   SQL> GRANT app_role TO app1;
+   SQL> ALTER USER app1 QUOTA 10M ON users;
+
+   SQL> CREATE USER c##wrong IDENTIFIED BY oracle_4U;
+   -- ORA-65094: invalid local user or role name  (trong PDB không dùng tiền tố C##)
+   ```
+
+4. **Kiểm tra cột COMMON và phạm vi quyền**
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = cdb$root;
+   SQL> SELECT username, common, con_id FROM cdb_users
+     2  WHERE username IN ('C##LABADMIN','APP1','PDB2ADM') ORDER BY username, con_id;
+   SQL> SELECT role, common, con_id FROM cdb_roles
+     2  WHERE role IN ('C##LAB_ROLE','APP_ROLE') ORDER BY role, con_id;
+   SQL> SELECT grantee, privilege, common, con_id FROM cdb_sys_privs
+     2  WHERE grantee = 'C##LAB_ROLE' ORDER BY con_id;
+   ```
+
+   Kết quả mong đợi: `C##LABADMIN` xuất hiện ở nhiều CON_ID với `COMMON = YES`; `APP1`, `PDB2ADM`, `APP_ROLE` chỉ có ở CON_ID của PDB2 với `COMMON = NO`; quyền của `C##LAB_ROLE` được cấp `COMMON = YES`.
+
+   Kiểm tra kết nối:
+
+   ```bash
+   $ sqlplus c##labadmin/oracle_4U@localhost:1521/pdb2      # được
+   $ sqlplus app1/oracle_4U@localhost:1521/pdb2             # được
+   $ sqlplus app1/oracle_4U@localhost:1521/orclpdb1         # ORA-01017
+   ```
+
+</Steps>
+
+### Phần D – Clone PDB cục bộ (hot clone)
+
+<Steps>
+
+1. **Tạo dữ liệu đánh dấu trong PDB2**
+
+   ```sql
+   $ sqlplus app1/oracle_4U@localhost:1521/pdb2
+   SQL> CREATE TABLE marker (id NUMBER, note VARCHAR2(30));
+   SQL> INSERT INTO marker VALUES (1, 'truoc khi clone');
+   SQL> COMMIT;
+   ```
+
+2. **Clone PDB2 thành PDB3 trong khi PDB2 vẫn READ WRITE**
+
+   ```bash
+   $ mkdir -p /u01/app/oracle/oradata/ORCLCDB/pdb3
+   ```
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> CREATE PLUGGABLE DATABASE pdb3 FROM pdb2
+     2    FILE_NAME_CONVERT = ('/u01/app/oracle/oradata/ORCLCDB/pdb2/',
+     3                         '/u01/app/oracle/oradata/ORCLCDB/pdb3/');
+   SQL> ALTER PLUGGABLE DATABASE pdb3 OPEN;
+   ```
+
+   Kết quả mong đợi: `Pluggable database created.` rồi `altered`.
+
+   <Aside type="note">
+   Hot clone (nguồn vẫn READ WRITE) đòi hỏi CDB chạy **ARCHIVELOG** và **local undo** bật. Nếu bước A.2 cho thấy NOARCHIVELOG, lệnh báo `ORA-65035`; khi đó mở PDB2 READ ONLY trước khi clone (cold clone) rồi mở lại READ WRITE. Trên 12.1 chỉ có cold clone.
+   </Aside>
+
+3. **Kiểm tra bản clone**
+
+   ```sql
+   SQL> SELECT name, open_mode, con_id FROM v$pdbs WHERE name IN ('PDB2','PDB3');
+   SQL> SELECT pdb_name, guid FROM cdb_pdbs WHERE pdb_name IN ('PDB2','PDB3');
+   SQL> CONNECT app1/oracle_4U@localhost:1521/pdb3
+   SQL> SELECT * FROM marker;
+   ```
+
+   Kết quả mong đợi: PDB3 `READ WRITE`, GUID khác PDB2; bảng `MARKER` có dòng `truoc khi clone`. User local `APP1` được clone theo dữ liệu.
+
+</Steps>
+
+### Phần E – Unplug, kiểm tra tương thích, plug lại và plug AS CLONE
+
+<Steps>
+
+1. **Unplug PDB3 ra file XML**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> ALTER PLUGGABLE DATABASE pdb3 CLOSE IMMEDIATE;
+   SQL> ALTER PLUGGABLE DATABASE pdb3 UNPLUG INTO '/home/oracle/pdb3.xml';
+   SQL> SELECT pdb_name, status FROM cdb_pdbs WHERE pdb_name = 'PDB3';
+   ```
+
+   Kết quả mong đợi: status `UNPLUGGED`. File `/home/oracle/pdb3.xml` mô tả datafile, tempfile, option, version, GUID của PDB3.
+
+2. **Xóa khỏi CDB nhưng giữ datafile**
+
+   ```sql
+   SQL> DROP PLUGGABLE DATABASE pdb3 KEEP DATAFILES;
+   ```
+
+   ```bash
+   $ ls -l /u01/app/oracle/oradata/ORCLCDB/pdb3/
+   $ grep -i "<path>" /home/oracle/pdb3.xml
+   ```
+
+   Kết quả mong đợi: PDB3 biến mất khỏi `V$PDBS` nhưng file `.dbf` vẫn còn; các thẻ path trong XML trỏ đúng các file đó.
+
+   <Aside type="caution">
+   Không dùng `INCLUDING DATAFILES` ở bước này: datafile bị xóa thì file XML vô dụng và không plug lại được.
+   </Aside>
+
+3. **Kiểm tra tương thích trước khi plug**
+
+   ```sql
+   SQL> SET SERVEROUTPUT ON
+   SQL> DECLARE
+     2    l_ok BOOLEAN;
+     3  BEGIN
+     4    l_ok := DBMS_PDB.CHECK_PLUG_COMPATIBILITY(
+     5              pdb_descr_file => '/home/oracle/pdb3.xml',
+     6              pdb_name       => 'PDB3');
+     7    DBMS_OUTPUT.PUT_LINE(CASE WHEN l_ok THEN 'COMPATIBLE' ELSE 'NOT COMPATIBLE' END);
+     8  END;
+     9  /
+   SQL> SELECT name, type, status, message FROM pdb_plug_in_violations
+     2  WHERE name = 'PDB3' AND status <> 'RESOLVED';
+   ```
+
+   Kết quả mong đợi: `COMPATIBLE` (cùng CDB nên không có vi phạm ERROR). Khi plug sang CDB khác, nếu kết quả là `NOT COMPATIBLE` thì đọc `PDB_PLUG_IN_VIOLATIONS` (thường do khác patch, khác option, khác character set).
+
+4. **Plug cùng bộ file thêm một lần dưới tên PDB4 (AS CLONE)**
+
+   ```bash
+   $ mkdir -p /u01/app/oracle/oradata/ORCLCDB/pdb4
+   ```
+
+   ```sql
+   SQL> CREATE PLUGGABLE DATABASE pdb4 AS CLONE USING '/home/oracle/pdb3.xml'
+     2    COPY FILE_NAME_CONVERT = ('/u01/app/oracle/oradata/ORCLCDB/pdb3/',
+     3                              '/u01/app/oracle/oradata/ORCLCDB/pdb4/');
+   SQL> ALTER PLUGGABLE DATABASE pdb4 OPEN;
+   ```
+
+   `AS CLONE` buộc Oracle sinh GUID và DBID mới, nhờ vậy cùng một bộ file có thể plug nhiều lần vào cùng CDB mà không xung đột. `COPY` copy file sang thư mục mới, giữ nguyên bộ file gốc cho bước sau.
+
+5. **Plug PDB3 trở lại bằng chính file gốc (NOCOPY)**
+
+   ```sql
+   SQL> CREATE PLUGGABLE DATABASE pdb3 USING '/home/oracle/pdb3.xml'
+     2    NOCOPY TEMPFILE REUSE;
+   SQL> ALTER PLUGGABLE DATABASE pdb3 OPEN;
+   SQL> SELECT name, open_mode FROM v$pdbs WHERE name IN ('PDB3','PDB4');
+   SQL> SELECT pdb_name, guid FROM cdb_pdbs WHERE pdb_name IN ('PDB3','PDB4');
+   ```
+
+   Kết quả mong đợi: cả hai `READ WRITE`; PDB3 giữ GUID cũ, PDB4 có GUID mới. `NOCOPY` dùng file tại chỗ (nhanh nhất), `TEMPFILE REUSE` cho phép ghi đè tempfile cũ còn sót trên đĩa. Có thể thêm `MOVE` nếu muốn chuyển file sang thư mục khác khi plug.
+
+   Kiểm tra dữ liệu: `CONNECT app1/oracle_4U@localhost:1521/pdb4` rồi `SELECT * FROM marker;` vẫn thấy dòng đánh dấu.
+
+</Steps>
+
+### Phần F – Hai tính năng chỉ cần nắm khái niệm
+
+**Refreshable clone (12.2+).** Clone một PDB từ CDB khác qua database link và định kỳ "kéo" redo từ nguồn để cập nhật. PDB refreshable chỉ mở được READ ONLY; muốn dùng như PDB thường phải đổi `REFRESH MODE NONE` (không quay lại được). Cú pháp tham khảo, không chạy trong lab:
+
+```sql
+CREATE PLUGGABLE DATABASE pdb_rep FROM pdb_src@cdb_src_link
+  REFRESH MODE EVERY 60 MINUTES;
+ALTER PLUGGABLE DATABASE pdb_rep CLOSE IMMEDIATE;
+ALTER PLUGGABLE DATABASE pdb_rep REFRESH;          -- refresh thủ công, PDB phải đóng
+ALTER PLUGGABLE DATABASE pdb_rep REFRESH MODE NONE; -- tách thành PDB độc lập
+```
+
+Trên 18c/19c còn có **PDB switchover** dựa trên refreshable clone (đổi vai nguồn và bản sao).
+
+**PDB snapshot carousel (18c+).** Một PDB giữ tối đa `MAX_PDB_SNAPSHOTS` bản snapshot (mặc định 8), tạo thủ công hoặc theo lịch; snapshot dùng để tạo PDB mới tại thời điểm đó. Theo License Guide 19c, tính năng này chỉ được dùng trên Exadata/Oracle Cloud (cần kiểm tra lại với bản quyền của bạn), nên ở đây chỉ ghi nhớ cú pháp:
+
+```sql
+ALTER PLUGGABLE DATABASE pdb2 SNAPSHOT MODE EVERY 24 HOURS;
+ALTER PLUGGABLE DATABASE pdb2 SNAPSHOT pdb2_snap1;   -- snapshot thủ công
+SELECT con_name, snapshot_name, snapshot_scn FROM dba_pdb_snapshots;
+CREATE PLUGGABLE DATABASE pdb2_old FROM pdb2 USING SNAPSHOT pdb2_snap1;
+ALTER PLUGGABLE DATABASE pdb2 SNAPSHOT MODE NONE;
+```
+
+### Phần G – EM Express cho CDB và PDB
+
+<Steps>
+
+1. **Xem và đặt cổng HTTPS ở CDB$ROOT**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> SELECT DBMS_XDB_CONFIG.GETHTTPPORT  FROM dual;
+   SQL> SELECT DBMS_XDB_CONFIG.GETHTTPSPORT FROM dual;
+   SQL> EXEC DBMS_XDB_CONFIG.SETHTTPSPORT(5500);
+   SQL> SELECT DBMS_XDB_CONFIG.GETHTTPSPORT FROM dual;
+   ```
+
+   Kết quả mong đợi: cổng HTTPS là `5500` (0 nghĩa là chưa bật).
+
+   ```bash
+   $ lsnrctl status | grep -i 5500
+   ```
+
+   Listener có endpoint `(PROTOCOL=tcps)(PORT=5500))(Presentation=HTTP)(Session=RAW)`. Mở trình duyệt:
+
+   ```text
+   https://<hostname>:5500/em/
+   ```
+
+   Đăng nhập bằng `sys` (as sysdba) hoặc `c##labadmin` nếu đã cấp role `EM_EXPRESS_BASIC`.
+
+2. **Cổng riêng cho PDB2**
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = pdb2;
+   SQL> EXEC DBMS_XDB_CONFIG.SETHTTPSPORT(5501);
+   SQL> SELECT DBMS_XDB_CONFIG.GETHTTPSPORT FROM dual;
+   ```
+
+   Kết quả mong đợi: `5501`; truy cập `https://hostname:5501/em/` để quản trị riêng PDB2. Cách khác trên 19c: ở root chạy `EXEC DBMS_XDB_CONFIG.SETGLOBALPORTENABLED(TRUE);` để dùng chung cổng 5500 cho mọi PDB (chọn container ngay ở màn hình đăng nhập).
+
+   <Aside type="note">
+   EM Express 19c đã bỏ giao diện Flash của 12c và chỉ còn các trang cơ bản (performance hub, storage, user). Việc tạo/clone/plug PDB bằng giao diện nên làm qua Cloud Control hoặc SQL*Plus như lab này.
+   </Aside>
+
+</Steps>
+
+## Kiểm tra kết quả
+
+- `V$PDBS` có `PDB2`, `PDB3`, `PDB4` ở `READ WRITE`; `DBA_PDB_SAVED_STATES` có dòng của PDB2.
+- `CDB_USERS` cho thấy `C##LABADMIN` có `COMMON = YES` ở nhiều container, `APP1` chỉ là local user trong PDB2/PDB3/PDB4.
+- PDB3 và PDB4 đều có bảng `MARKER`; GUID của PDB4 khác PDB3.
+- `DBMS_PDB.CHECK_PLUG_COMPATIBILITY` trả về `COMPATIBLE`; EM Express mở được ở cổng 5500 (và 5501 cho PDB2).
+
+## Dọn dẹp
+
+<Aside type="caution">
+`DROP PLUGGABLE DATABASE ... INCLUDING DATAFILES` xóa vĩnh viễn file trên đĩa. Kiểm tra kỹ tên PDB, tuyệt đối không gõ nhầm `ORCLPDB1`. Lệnh `rm` chỉ áp dụng cho thư mục lab đã rỗng.
+</Aside>
+
+```sql
+$ sqlplus / as sysdba
+-- 1. Trả cổng EM Express của PDB2 (root giữ 5500 như mặc định DBCA)
+SQL> ALTER SESSION SET CONTAINER = pdb2;
+SQL> EXEC DBMS_XDB_CONFIG.SETHTTPSPORT(0);
+SQL> ALTER SESSION SET CONTAINER = cdb$root;
+
+-- 2. Bỏ saved state rồi xóa ba PDB thử nghiệm
+SQL> ALTER PLUGGABLE DATABASE pdb2 DISCARD STATE;
+SQL> ALTER PLUGGABLE DATABASE pdb2, pdb3, pdb4 CLOSE IMMEDIATE;
+SQL> DROP PLUGGABLE DATABASE pdb4 INCLUDING DATAFILES;
+SQL> DROP PLUGGABLE DATABASE pdb3 INCLUDING DATAFILES;
+SQL> DROP PLUGGABLE DATABASE pdb2 INCLUDING DATAFILES;
+
+-- 3. Xóa common user/role
+SQL> DROP USER c##labadmin CASCADE;
+SQL> DROP ROLE c##lab_role;
+
+-- 4. Kiểm tra
+SQL> SELECT name, open_mode FROM v$pdbs;
+SQL> SELECT username FROM cdb_users WHERE username LIKE 'C##LAB%';
+```
+
+```bash
+$ rm -f /home/oracle/pdb3.xml
+$ rmdir /u01/app/oracle/oradata/ORCLCDB/pdb2 /u01/app/oracle/oradata/ORCLCDB/pdb3 /u01/app/oracle/oradata/ORCLCDB/pdb4
+```
+
+Kết quả mong đợi: `V$PDBS` chỉ còn `PDB$SEED` và `ORCLPDB1`; không còn user `C##LAB...`; `rmdir` thành công (nếu báo thư mục không rỗng thì kiểm tra lại PDB đã drop chưa). Nếu trước lab cổng HTTPS ở root không phải 5500, đặt lại đúng giá trị cũ.
+
+## Câu hỏi suy ngẫm
+
+- Vì sao lần OPEN đầu tiên của một PDB mới bắt buộc là READ WRITE? Trạng thái `NEW` trong `CDB_PDBS` cho biết điều gì?
+- `SAVE STATE` lưu trạng thái theo instance. Trong RAC, điều này ảnh hưởng thế nào khi mỗi instance mở một nhóm PDB khác nhau?
+- Một common user được cấp quyền `CREATE TABLE` **không** có `CONTAINER = ALL` thì quyền đó có hiệu lực ở đâu?
+- Hot clone cần archivelog và local undo để làm gì? Điều gì xảy ra với các transaction đang chạy trên nguồn tại thời điểm clone?
+- Khi nào nên dùng `NOCOPY`, `COPY`, `MOVE` lúc plug? Vì sao cần `AS CLONE` khi plug cùng một bộ file hai lần?
+- Refreshable clone khác Data Guard ở cấp PDB những điểm nào về độ trễ và khả năng mở READ WRITE?
