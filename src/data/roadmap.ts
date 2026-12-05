@@ -4,6 +4,17 @@ export interface Day { day: number; title: string; focus: string; lessons: strin
 const L = (s: string) => `/lessons/${s}/`;
 const LAB = (s: string) => `/labs/${s}/`;
 
+/** TodayCard state derived from completed days. `finished` is true once every day is done. */
+export interface RoadmapStatus { finished: boolean; next?: Day; count: number; total: number; pct: number }
+
+export function roadmapStatus(done: Record<string, true>, roadmap: Day[] = ROADMAP): RoadmapStatus {
+  const next = roadmap.find(d => !done[String(d.day)]);
+  const count = roadmap.filter(d => done[String(d.day)]).length;
+  const total = roadmap.length;
+  const pct = total ? Math.round((count / total) * 100) : 0;
+  return { finished: !next && total > 0, next, count, total, pct };
+}
+
 export const ROADMAP: Day[] = [
   { day: 1, title: 'Kiến trúc Oracle Database', focus: 'Instance, SGA/PGA, background process, file vật lý, CDB/PDB', lessons: [L('oca/01-kien-truc')], labs: [LAB('lab-02-kien-truc')], practice: { exam: '1z0-082', topic: 'instance' } },
   { day: 2, title: 'Công cụ quản trị', focus: 'SQL*Plus, SQL Developer, EM Express, DBCA, data dictionary và dynamic views', lessons: [L('oca/02-cong-cu-quan-tri')], labs: [LAB('lab-03-cong-cu')], practice: { exam: '1z0-082', topic: 'instance' } },

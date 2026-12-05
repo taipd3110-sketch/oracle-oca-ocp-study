@@ -68,9 +68,31 @@ def absorb(hit, q):
         hit['explanation'] = q['explanation']
 
 
+def answers_agree(a, b):
+    """True if b's answer, re-keyed to a's options by option text, equals a's."""
+    other = {o['key']: norm(o['text']) for o in b['options']}
+    mine = {norm(o['text']): o['key'] for o in a['options']}
+    mapped = sorted(mine.get(other.get(k, ''), '?') for k in b['answer'])
+    return bool(a['answer']) and bool(b['answer']) and '?' not in mapped and mapped == sorted(a['answer'])
+
+
 def same_question(a, b):
-    return norm(a['stem']) == norm(b['stem']) and \
-        sorted(norm(o['text']) for o in a['options']) == sorted(norm(o['text']) for o in b['options'])
+    # Same question = identical stem and the same set of options, compared
+    # order-insensitively so a reordered option list still matches. The option
+    # set may differ by a tiny transcription slip (e.g. a one-letter typo): allow
+    # that only when the counts match, the sorted option texts are otherwise
+    # near-identical, AND the answers still agree once re-keyed by option text.
+    # The answer check keeps genuinely different look-alikes (same stem/options
+    # but a different correct answer) apart.
+    if norm(a['stem']) != norm(b['stem']):
+        return False
+    oa = sorted(norm(o['text']) for o in a['options'])
+    ob = sorted(norm(o['text']) for o in b['options'])
+    if oa == ob:
+        return True
+    return len(oa) == len(ob) and \
+        SequenceMatcher(None, ' | '.join(oa), ' | '.join(ob)).ratio() > 0.95 and \
+        answers_agree(a, b)
 
 
 def unique_ids(merged):

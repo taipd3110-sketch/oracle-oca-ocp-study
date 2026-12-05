@@ -101,14 +101,12 @@ test('RM-09 ticking all 30 days gives 30/30 without errors', async ({ page }) =>
   await expect(page.getByRole('progressbar', { name: 'Tiến độ lộ trình' })).toHaveAttribute('aria-valuenow', '30');
   await page.goto('');
   await expect(today(page).getByRole('img')).toHaveAttribute('aria-label', 'Hoàn thành 30/30 ngày');
-  // Current behaviour: card falls back to the last day (no "completed" message, see BUG-T03-01).
-  await expect(today(page).locator('#today-title')).toHaveText(/^Ngày 30: /);
+  // BUG-T03-01 fixed: card reports completion instead of falling back to the last day.
+  await expect(today(page).locator('#today-title')).toHaveText(/hoàn thành lộ trình/i);
   err.assertClean();
 });
 
-// Expected failure until BUG-T03-01 is fixed; Playwright flags it as soon as it starts passing.
 test('RM-09 TodayCard reports completion at 30/30 instead of "Ngày 30" (BUG-T03-01)', async ({ page }) => {
-  test.fail(true, 'BUG-T03-01: TodayCard has no completed state');
   await page.addInitScript(([k, days]) => {
     if (!localStorage.getItem(k)) localStorage.setItem(k, JSON.stringify({ days }));
   }, [KEY, Object.fromEntries(Array.from({ length: 30 }, (_, i) => [String(i + 1), true]))] as const);
