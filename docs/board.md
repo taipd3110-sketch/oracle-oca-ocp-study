@@ -54,13 +54,13 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | D-09 | Dev | Tổng kết sau phiên luyện tập | Xong |
 | D-10 | Dev | Thông báo rõ khi email chưa được cấp quyền | Xong |
 | D-11 | Dev | Trang nhập: kiểm tra schema + hỏi trước khi ghi đè | Xong |
-| D-12 | Dev | Bỏ nhánh thi cũ trong Quiz, thay confirm() | Chờ |
+| D-12 | Dev | Bỏ nhánh thi cũ trong Quiz, thay confirm() | Đang làm (Dev) |
 | D-13 | Dev | Hộp thoại End Exam giữ focus, Esc, phím tắt | Xong |
 | D-14 | Dev | CI dừng nếu thiếu biến Supabase | Xong |
 | D-15 | Dev | Test cho mergeProgress, buildExam | Xong |
 | D-17 | Dev | Lần đồng bộ đầu ở trang luyện đề không ghi đè câu vừa trả lời (SYNC-07) | Chờ |
 | D-16 | Dev | Cập nhật skill (bỏ Cloudflare), thêm build_banks.sh | Xong |
-| D-18 | Dev | Thêm favicon.svg (BUG-T02-01) | Chờ |
+| D-18 | Dev | Thêm favicon.svg (BUG-T02-01) | Đang làm (Dev) |
 
 ## Đợt 2: Ngân hàng câu hỏi
 | ID | Agent | Task | Trạng thái |
@@ -69,13 +69,27 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | Q-02 | Dev | Khôi phục câu bị sót (082 #50, 64, 71; 083 23q #5, 12, 27) | Xong |
 | Q-04 | Dev | Sửa id câu hỏi bị trùng (082: 10, 083: 7, 061: 1) | Xong |
 | Q-03 | Dev | Lấy đáp án bộ 72q (docx/pdf đánh dấu bằng định dạng) và 1Z0-060 | Chờ |
-| Q-10..21 | DBA | Giải thích tiếng Việt (AI) cho 082, mỗi chủ đề 1 task | Chờ |
-| Q-30..42 | DBA | Giải thích tiếng Việt (AI) cho 083, mỗi chủ đề 1 task | Chờ |
+| Q-10 | DBA | Giải thích tiếng Việt 082: chủ đề undo | Đang làm (DBA) |
+| Q-11 | DBA | Giải thích tiếng Việt 082: chủ đề network | Chờ |
+| Q-12 | DBA | Giải thích tiếng Việt 082: chủ đề backup-recovery | Chờ |
+| Q-13 | DBA | Giải thích tiếng Việt 082: chủ đề security | Chờ |
+| Q-14 | DBA | Giải thích tiếng Việt 082: chủ đề instance | Chờ |
+| Q-15 | DBA | Giải thích tiếng Việt 082: chủ đề storage-space | Chờ |
+| Q-16 | DBA | Giải thích tiếng Việt 082: chủ đề install-upgrade | Chờ |
+| Q-17 | DBA | Giải thích tiếng Việt 082: chủ đề data-movement | Chờ |
+| Q-18 | DBA | Giải thích tiếng Việt 082: chủ đề flashback | Chờ |
+| Q-19 | DBA | Giải thích tiếng Việt 082: chủ đề performance | Chờ |
+| Q-20 | DBA | Giải thích tiếng Việt 082: chủ đề general | Chờ |
+| Q-21 | DBA | Giải thích tiếng Việt 082: sql phần 1/4 (20 câu) | Chờ |
+| Q-22 | DBA | Giải thích tiếng Việt 082: sql phần 2/4 (20 câu) | Chờ |
+| Q-23 | DBA | Giải thích tiếng Việt 082: sql phần 3/4 (20 câu) | Chờ |
+| Q-24 | DBA | Giải thích tiếng Việt 082: sql phần 4/4 (20 câu) | Chờ |
+| Q-30.. | DBA | Giải thích tiếng Việt (AI) cho 083, mỗi chủ đề 1 task | Chờ |
 
 ## Đợt 3: Test và deploy
 | ID | Agent | Task | Trạng thái |
 | --- | --- | --- | --- |
-| T-01 | Tester | Test plan | Chờ |
+| T-01 | Tester | Test plan | Đang làm (Tester) |
 | T-02 | Tester | Script kiểm tra link nội bộ | Xong |
 | T-03 | Tester | E2E: lộ trình, luyện tập, thi mô phỏng | Chờ |
 | T-04 | Tester | Soát 20 câu ngẫu nhiên so với nguồn | Chờ |
