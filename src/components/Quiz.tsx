@@ -8,6 +8,7 @@ import ExamSim from './ExamSim';
 import { syncProgress, pushProgress, subscribeSyncStatus, type SyncStatus } from './sync';
 import { loadBank, BankError } from './banks';
 import { url } from '../lib/base';
+import { sessionSummary } from './session-summary';
 import { type ExamState, loadExamState, clearExamState, secondsLeft, isExpired, rebuildQuestions } from './exam-state';
 
 type Mode = 'practice' | 'exam' | 'wrong' | 'starred';
@@ -50,6 +51,9 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
   const [now, setNow] = useState(Date.now());
   const [submitted, setSubmitted] = useState(false);
   const [started, setStarted] = useState(false);
+  /** Practice-session results: id -> correct, set when the learner presses "Kiểm tra". */
+  const [results, setResults] = useState<Record<string, boolean>>({});
+  const [showSummary, setShowSummary] = useState(false);
 
   useEffect(() => {
     setProgress(loadProgress());
@@ -101,7 +105,11 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     } else {
       qs = shuffle(qs); setDeadline(null);
     }
-    setList(qs); setIdx(0); setAnswers({}); setRevealed({}); setSubmitted(false); setStarted(true);
+    beginSession(qs);
+  }
+
+  function beginSession(qs: Question[]) {
+    setList(qs); setIdx(0); setAnswers({}); setRevealed({}); setResults({}); setShowSummary(false); setSubmitted(false); setStarted(true);
   }
 
   function pick(q: Question, key: string) {
@@ -113,7 +121,9 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
 
   function check(q: Question) {
     setRevealed({ ...revealed, [q.id]: true });
-    const p = recordAnswer(progress, q.id, isCorrect(q, answers[q.id] ?? []));
+    const ok = isCorrect(q, answers[q.id] ?? []);
+    setResults(r => ({ ...r, [q.id]: ok }));
+    const p = recordAnswer(progress, q.id, ok);
     persist(p);
   }
 
@@ -148,7 +158,7 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
 
   if (simQs) {
     return <ExamSim exam={exam} questions={simQs} resume={simResume} onFinish={finishSim} onExit={() => { clearExamState(); setSimQs(null); setSimResume(null); setStarted(false); }}
-      onReviewWrong={qs => { clearExamState(); setSimQs(null); setSimResume(null); setMode('practice'); setDeadline(null); setList(qs); setIdx(0); setAnswers({}); setRevealed({}); setSubmitted(false); setStarted(true); }} />;
+      onReviewWrong={qs => { clearExamState(); setSimQs(null); setSimResume(null); setMode('practice'); setDeadline(null); beginSession(qs); }} />;
   }
 
   if (!bank.length) {
@@ -255,6 +265,38 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     );
   }
 
+  if (showSummary && mode !== 'exam') {
+    const s = sessionSummary(list, results);
+    const wrongQs = s.wrongIdx.map(i => list[i]);
+    const jump = (i: number) => { setIdx(i); setShowSummary(false); };
+    return (
+      <div className="quiz-card session-summary">
+        <h3>Tổng kết phiên</h3>
+        {s.checked > 0
+          ? <p className={`verdict ${s.pct >= EXAMS[exam].passPct ? 'pass' : 'fail'}`}><strong>Đúng {s.correct}/{s.checked}</strong> <span>({s.pct}%)</span></p>
+          : <p>Bạn chưa kiểm tra câu nào trong phiên này.</p>}
+        <p className="src">Đã kiểm tra {s.checked}/{s.total} câu · sai {s.wrong} · chưa làm (bỏ qua, không bấm “Kiểm tra”) {s.skipped}.</p>
+        {s.byTopic.length > 0 && <div className="table-wrap"><table><thead><tr><th>Chủ đề</th><th>Đúng</th><th>%</th></tr></thead><tbody>
+          {s.byTopic.map(t => { const pct = Math.round(t.correct / t.checked * 100); return (
+            <tr key={t.topic}><td>{TOPIC_LABELS[t.topic] ?? t.topic}</td><td>{t.correct}/{t.checked}</td><td><span className="meter" aria-hidden="true"><i style={{ width: `${pct}%` }} /></span>{pct}%</td></tr>); })}
+        </tbody></table></div>}
+        {wrongQs.length > 0 && <>
+          <h4>Câu sai ({wrongQs.length}) — bấm để xem lại</h4>
+          <ol className="review">{s.wrongIdx.map(i => <li key={list[i].id} className="bad"><button type="button" className="link" onClick={() => jump(i)}>
+            <span className="badge bad">Câu {i + 1}</span> {list[i].stem.slice(0, 90)}…</button></li>)}</ol>
+        </>}
+        {s.skippedIdx.length > 0 && <details><summary>Câu chưa làm ({s.skippedIdx.length})</summary>
+          <ol className="review">{s.skippedIdx.map(i => <li key={list[i].id}><button type="button" className="link" onClick={() => jump(i)}>
+            <span className="badge">Câu {i + 1}</span> {list[i].stem.slice(0, 90)}…</button></li>)}</ol>
+        </details>}
+        <div className="btn-row">
+          {wrongQs.length > 0 && <button type="button" className="primary" onClick={() => beginSession(shuffle(wrongQs))}>Luyện lại các câu sai của phiên</button>}
+          <button type="button" onClick={() => setStarted(false)}>Về màn hình chọn</button>
+        </div>
+      </div>
+    );
+  }
+
   const q = list[idx];
   const picked = answers[q.id] ?? [];
   const show = revealed[q.id] || submitted;
@@ -297,8 +339,13 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
           ? <button type="button" onClick={() => setIdx(idx + 1)}>Tiếp <span aria-hidden="true">→</span></button>
           : mode === 'exam' && !submitted
             ? <button type="button" className="primary" onClick={() => confirm('Nộp bài?') && submit()}>Nộp bài</button>
-            : <button type="button" onClick={() => setStarted(false)}>Kết thúc</button>}
+            : <button type="button" onClick={() => mode === 'exam' ? setStarted(false) : setShowSummary(true)}>Kết thúc</button>}
       </div>
+      {mode !== 'exam' && idx < list.length - 1 && (
+        <div className="btn-row session-end">
+          <button type="button" onClick={() => setShowSummary(true)}>Kết thúc phiên</button>
+        </div>
+      )}
       {mode === 'exam' && !submitted && (
         <div className="grid" aria-label="Bảng câu hỏi">{list.map((x, i) =>
           <button type="button" key={x.id} className={`cell ${answers[x.id]?.length ? 'done' : ''} ${i === idx ? 'cur' : ''}`} aria-current={i === idx ? 'step' : undefined} onClick={() => setIdx(i)}>{i + 1}</button>)}
