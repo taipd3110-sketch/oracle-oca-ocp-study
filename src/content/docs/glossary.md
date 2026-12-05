@@ -1,5 +1,157 @@
 ---
 title: Thuật ngữ
-description: Từ điển khái niệm Oracle DBA từ A đến Z.
+description: Từ điển thuật ngữ Oracle DBA 19c từ A đến Z, mỗi mục kèm định nghĩa ngắn và link tới bài liên quan.
 ---
-Đang biên soạn.
+Giải thích ngắn gọn các thuật ngữ Oracle DBA hay gặp khi ôn OCA/OCP 19c. Thuật ngữ giữ nguyên tiếng Anh, định nghĩa bằng tiếng Việt.
+
+[A](#a) · [B](#b) · [C](#c) · [D](#d) · [E](#e) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [J](#j) · [K](#k) · [L](#l) · [M](#m) · [N](#n) · [O](#o) · [P](#p) · [Q](#q) · [R](#r) · [S](#s) · [T](#t) · [U](#u) · [V](#v) · [W](#w) · [X](#x) · [Y](#y) · [Z](#z)
+
+## A
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| ADDM (Automatic Database Diagnostic Monitor) | Tự phân tích khoảng giữa hai snapshot AWR, đưa ra findings và recommendations kèm ước lượng lợi ích (DB time). | [AWR, ASH, ADDM](/tuning/awr-ash-addm/) |
+| ADR (Automatic Diagnostic Repository) | Cây thư mục chẩn đoán dưới `DIAGNOSTIC_DEST`, chứa alert log, trace file, incident; đọc bằng `adrci`. | [Quản lý instance](/lessons/oca/03-quan-ly-instance/) |
+| AMM (Automatic Memory Management) | Đặt `MEMORY_TARGET` để Oracle tự chia bộ nhớ giữa SGA và PGA; trên Linux không dùng chung được với HugePages. | [Tham số bộ nhớ](/tuning/tham-so-bo-nho/) |
+| Archivelog mode | Chế độ mà online redo log đầy được tiến trình ARCn sao thành archived log; bắt buộc để backup online và recovery tới thời điểm bất kỳ. | [Khái niệm backup & recovery](/lessons/ocp/01-backup-recovery-khai-niem/) |
+| ASH (Active Session History) | Lấy mẫu mỗi giây các session đang active vào `V$ACTIVE_SESSION_HISTORY`; 1/10 số mẫu được lưu vào `DBA_HIST_ACTIVE_SESS_HISTORY`. | [AWR, ASH, ADDM](/tuning/awr-ash-addm/) |
+| ASM (Automatic Storage Management) | Volume manager và file system chuyên cho file Oracle, quản lý disk group, tự striping và mirroring. | [ASM & Grid Infrastructure](/architectures/asm-grid-infrastructure/) |
+| ASMM (Automatic Shared Memory Management) | Đặt `SGA_TARGET` để Oracle tự điều chỉnh kích thước buffer cache, shared pool, large pool, java pool, streams pool. | [Tham số bộ nhớ](/tuning/tham-so-bo-nho/) |
+| AWR (Automatic Workload Repository) | Kho thống kê hiệu năng trong SYSAUX, mặc định snapshot mỗi 60 phút và giữ 8 ngày; cần license Diagnostics Pack. | [AWR, ASH, ADDM](/tuning/awr-ash-addm/) |
+
+## B
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| Background process | Tiến trình nền của instance (DBWn, LGWR, CKPT, SMON, PMON, ARCn…) làm việc hệ thống thay cho user. | [Kiến trúc Oracle](/lessons/oca/01-kien-truc/) |
+| Backup set | Định dạng backup riêng của RMAN, gồm một hay nhiều backup piece, chỉ chứa block đã dùng và có thể nén. | [RMAN backup & recovery](/commands/rman-backup-recovery/) |
+| Bigfile tablespace | Tablespace chỉ có đúng một datafile rất lớn (tới 32 TB với block 8 KB, 128 TB với block 32 KB). | [Storage](/lessons/oca/06-storage/) |
+| Bind variable | Biến giữ chỗ trong câu SQL (`:id`) giúp dùng lại cursor đã parse, giảm hard parse. | [SQL tuning](/tuning/sql-tuning/) |
+| Block (data block) | Đơn vị lưu trữ và I/O nhỏ nhất của database, kích thước theo `DB_BLOCK_SIZE` (thường 8 KB). | [Storage](/lessons/oca/06-storage/) |
+| Block change tracking | File ghi lại block nào đã đổi (tiến trình CTWR) để incremental backup không phải đọc toàn bộ datafile. | [Thực hiện backup](/lessons/ocp/03-thuc-hien-backup/) |
+| Buffer cache (database buffer cache) | Vùng SGA giữ bản sao block đọc từ datafile; block đã sửa mà chưa ghi xuống đĩa gọi là dirty buffer. | [Kiến trúc Oracle](/lessons/oca/01-kien-truc/) |
+
+## C
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| Cache Fusion | Cơ chế RAC chuyển block trực tiếp giữa buffer cache của các instance qua interconnect thay vì ghi rồi đọc lại từ đĩa. | [RAC](/architectures/rac/) |
+| CDB (Container Database) | Database multitenant gồm CDB$ROOT, PDB$SEED và các PDB; từ 19c non-CDB đã deprecated. | [Multitenant CDB/PDB](/architectures/multitenant-cdb-pdb/) |
+| Checkpoint | Sự kiện CKPT yêu cầu DBWn ghi dirty buffer xuống datafile và ghi checkpoint SCN vào header datafile và control file. | [Kiến trúc Oracle](/lessons/oca/01-kien-truc/) |
+| Clusterware (Oracle Clusterware) | Thành phần của Grid Infrastructure quản lý thành viên cluster, VIP, SCAN và resource trên các node. | [RAC](/architectures/rac/) |
+| Common user | User tạo ở CDB$ROOT, tồn tại trong mọi container, tên mặc định phải bắt đầu bằng `C##`. | [Multitenant](/lessons/ocp/06-multitenant/) |
+| Consistent read (read consistency) | Câu truy vấn chỉ thấy dữ liệu đã commit tại thời điểm nó bắt đầu, phần bị sửa sau đó được dựng lại từ undo. | [Undo](/lessons/oca/08-undo/) |
+| Control file | File nhị phân nhỏ ghi cấu trúc vật lý database (tên DB, vị trí datafile và redo log, SCN, metadata RMAN); cần để MOUNT. | [Quản lý instance](/lessons/oca/03-quan-ly-instance/) |
+| Cursor | Vùng nhớ chứa câu SQL đã parse cùng execution plan; shared cursor nằm trong library cache để dùng lại. | [SQL tuning](/tuning/sql-tuning/) |
+
+## D
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| Data dictionary | Tập bảng và view chỉ đọc thuộc SYS (`DBA_`, `ALL_`, `USER_`, `CDB_`) mô tả metadata của database. | [Công cụ quản trị](/lessons/oca/02-cong-cu-quan-tri/) |
+| Data Guard | Giải pháp DR duy trì một hay nhiều standby database bằng cách truyền và apply redo từ primary. | [Data Guard](/architectures/data-guard/) |
+| Data Pump | Tiện ích `expdp`/`impdp` export/import logic chạy phía server, ghi dump file vào DIRECTORY object. | [Data Pump & SQL*Loader](/commands/data-pump-sqlloader/) |
+| Datafile | File vật lý trên OS hoặc ASM chứa dữ liệu của một tablespace. | [Storage](/lessons/oca/06-storage/) |
+| DBCA (Database Configuration Assistant) | Công cụ tạo, xóa, cấu hình database và PDB, chạy giao diện đồ họa hoặc `-silent`. | [Công cụ quản trị](/lessons/oca/02-cong-cu-quan-tri/) |
+| DBWn (Database Writer) | Tiến trình ghi dirty buffer từ buffer cache xuống datafile, chủ yếu khi checkpoint hoặc thiếu free buffer. | [Kiến trúc Oracle](/lessons/oca/01-kien-truc/) |
+| Deadlock | Hai session chờ khóa của nhau; Oracle tự phát hiện, rollback câu lệnh của một bên với ORA-00060 và ghi trace. | [Concurrency & lock](/lessons/oca/09-concurrency-lock/) |
+| DGMGRL | Giao diện dòng lệnh của Data Guard broker để cấu hình, switchover, failover. | [Data Guard broker](/commands/data-guard-broker/) |
+
+## E
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| EM Express (Enterprise Manager Database Express) | Công cụ quản trị web nhẹ có sẵn trong database, bật bằng `DBMS_XDB_CONFIG.SETHTTPSPORT`; 19c dùng giao diện Oracle JET thay Flash. | [Công cụ quản trị](/lessons/oca/02-cong-cu-quan-tri/) |
+| Enqueue | Loại lock có hàng đợi (TX, TM…) bảo vệ tài nguyên dùng chung, session chờ theo thứ tự. | [Concurrency & lock](/lessons/oca/09-concurrency-lock/) |
+| Execution plan | Chuỗi bước optimizer chọn để thực thi một câu SQL; xem bằng `EXPLAIN PLAN` hoặc `DBMS_XPLAN`. | [SQL tuning](/tuning/sql-tuning/) |
+| Extent | Tập block liên tiếp được cấp cho một segment; segment lớn dần bằng cách thêm extent. | [Storage](/lessons/oca/06-storage/) |
+| External table | Bảng đọc dữ liệu từ file ngoài OS qua access driver ORACLE_LOADER hoặc ORACLE_DATAPUMP. | [Di chuyển dữ liệu](/lessons/oca/11-data-movement/) |
+
+## F
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| Failover | Chuyển standby thành primary khi primary hỏng hẳn; có thể mất dữ liệu tùy protection mode. | [Data Guard](/architectures/data-guard/) |
+| FRA (Fast Recovery Area) | Vùng lưu file phục vụ recovery (archived log, backup, flashback log, autobackup) đặt bằng `DB_RECOVERY_FILE_DEST` và `DB_RECOVERY_FILE_DEST_SIZE`. | [Cấu hình RMAN](/lessons/ocp/02-cau-hinh-rman/) |
+| Flashback Database | Tua cả database về thời điểm trước bằng flashback log trong FRA; yêu cầu ARCHIVELOG. | [Flashback](/lessons/ocp/05-flashback/) |
+| Flashback Drop | Lấy lại bảng đã DROP từ recycle bin bằng `FLASHBACK TABLE ... TO BEFORE DROP`. | [Flashback](/lessons/ocp/05-flashback/) |
+| Flashback Query | Đọc dữ liệu tại thời điểm quá khứ bằng `AS OF TIMESTAMP` hoặc `AS OF SCN`, dựa trên undo. | [Flashback](/lessons/ocp/05-flashback/) |
+| Full backup | Backup mọi block đã dùng của file; khác level 0 ở chỗ không làm nền cho incremental. | [Thực hiện backup](/lessons/ocp/03-thuc-hien-backup/) |
+
+## G
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| GCS (Global Cache Service) | Dịch vụ RAC (tiến trình LMSn) điều phối quyền truy cập block giữa các instance, nền tảng của Cache Fusion. | [RAC](/architectures/rac/) |
+| Global database name | Tên đầy đủ của database dạng `DB_NAME.DB_DOMAIN`, thường dùng làm service name mặc định. | [Oracle Net](/lessons/oca/04-oracle-net/) |
+| GRANT | Lệnh cấp system privilege, object privilege hoặc role cho user hay role khác. | [User & bảo mật](/lessons/oca/05-user-bao-mat/) |
+| Granule | Đơn vị cấp phát bộ nhớ SGA, 4 MB, 16 MB hoặc lớn hơn tùy kích thước SGA. | [Tham số bộ nhớ](/tuning/tham-so-bo-nho/) |
+| Grid Infrastructure | Bộ phần mềm gồm Oracle Clusterware và ASM; trên máy đơn gọi là Oracle Restart. | [ASM & Grid Infrastructure](/architectures/asm-grid-infrastructure/) |
+| Guaranteed restore point | Restore point mà Oracle giữ đủ flashback log để FLASHBACK DATABASE về đó, kể cả khi chưa bật flashback logging. | [Flashback](/lessons/ocp/05-flashback/) |
+
+## H
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| Hard parse | Parse đầy đủ (cú pháp, ngữ nghĩa, tối ưu hóa) khi không có cursor dùng lại được; tốn CPU và latch shared pool. | [SQL tuning](/tuning/sql-tuning/) |
+| HWM (High Water Mark) | Ranh giới block đã từng được dùng của segment; full table scan đọc tới HWM, `SHRINK SPACE` hạ HWM. | [Quản lý không gian](/lessons/oca/07-quan-ly-khong-gian/) |
+| Hint | Chú thích `/*+ ... */` trong SQL để chỉ dẫn optimizer chọn cách thực thi. | [SQL tuning](/tuning/sql-tuning/) |
+| Histogram | Thống kê phân bố giá trị của cột giúp optimizer ước lượng cardinality đúng khi dữ liệu bị lệch. | [SQL tuning](/tuning/sql-tuning/) |
+| Hot backup (online backup) | Backup khi database đang OPEN; yêu cầu ARCHIVELOG mode. | [Khái niệm backup & recovery](/lessons/ocp/01-backup-recovery-khai-niem/) |
+| HugePages | Trang nhớ lớn (2 MB) của Linux dành cho SGA, giảm page table và không bị swap; không dùng được với AMM. | [Phần cứng & hệ điều hành](/tuning/phan-cung-he-dieu-hanh/) |
+
+## I
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| Incarnation | Một "đời" của database, tạo mới mỗi lần `OPEN RESETLOGS`; RMAN xem bằng `LIST INCARNATION`. | [Recovery](/lessons/ocp/04-recovery/) |
+| Incremental backup | Backup chỉ block thay đổi: level 0 làm nền, level 1 differential (mặc định, từ level 0/1 gần nhất) hoặc cumulative (từ level 0 gần nhất). | [Thực hiện backup](/lessons/ocp/03-thuc-hien-backup/) |
+| Index | Cấu trúc (B-tree, bitmap…) giúp tìm row nhanh theo giá trị cột mà không phải quét cả bảng. | [SQL tuning](/tuning/sql-tuning/) |
+| Instance | Tập SGA cùng các background process dùng để mount và open một database; RAC có nhiều instance cho một database. | [Kiến trúc Oracle](/lessons/oca/01-kien-truc/) |
+| Instance recovery | SMON tự chạy khi startup sau crash hoặc `SHUTDOWN ABORT`: roll forward bằng online redo, rồi rollback transaction chưa commit bằng undo. | [Khái niệm backup & recovery](/lessons/ocp/01-backup-recovery-khai-niem/) |
+| Interconnect | Mạng riêng tốc độ cao giữa các node RAC, dùng cho heartbeat và Cache Fusion. | [RAC](/architectures/rac/) |
+
+## J
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| Java pool | Vùng SGA cho code Java và JVM chạy trong database. | [Kiến trúc Oracle](/lessons/oca/01-kien-truc/) |
+| Job (Scheduler job) | Công việc định lịch tạo bằng `DBMS_SCHEDULER`, gồm program, schedule và các thuộc tính chạy. | [Resource Manager & Scheduler](/lessons/ocp/09-resource-manager-scheduler/) |
+| Job queue process (CJQ0, Jnnn) | CJQ0 điều phối và các tiến trình Jnnn chạy job; số tối đa giới hạn bởi `JOB_QUEUE_PROCESSES`. | [Resource Manager & Scheduler](/lessons/ocp/09-resource-manager-scheduler/) |
+| Join method | Cách optimizer nối hai nguồn dữ liệu: nested loops, hash join hoặc sort merge join. | [SQL tuning](/tuning/sql-tuning/) |
+
+## K
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| Keep pool | Buffer pool riêng (`DB_KEEP_CACHE_SIZE`) để giữ các object nhỏ hay dùng luôn nằm trong cache. | [Tham số bộ nhớ](/tuning/tham-so-bo-nho/) |
+| KEEP (RMAN archival backup) | `BACKUP ... KEEP UNTIL TIME` hoặc `KEEP FOREVER` tạo backup lưu trữ, không bị retention policy coi là obsolete. | [RMAN backup & recovery](/commands/rman-backup-recovery/) |
+| Keystore (TDE wallet) | Kho chứa master encryption key cho TDE; 19c cấu hình qua tham số `WALLET_ROOT` và `TDE_CONFIGURATION`. | [User, bảo mật, audit](/commands/user-bao-mat-audit/) |
+| Kill session | `ALTER SYSTEM KILL SESSION 'sid,serial#' IMMEDIATE` chấm dứt session, rollback transaction đang dở của nó. | [Concurrency & lock](/lessons/oca/09-concurrency-lock/) |
+
+## L
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| Large pool | Vùng SGA tùy chọn cho buffer I/O của RMAN, UGA của shared server và message của parallel query. | [Tham số bộ nhớ](/tuning/tham-so-bo-nho/) |
+| Latch | Cơ chế khóa nhẹ, giữ rất ngắn để bảo vệ cấu trúc bộ nhớ trong SGA; không xếp hàng như enqueue. | [Wait events](/tuning/wait-events/) |
+| LGWR (Log Writer) | Ghi redo log buffer xuống online redo log khi commit, khi buffer đầy 1/3, mỗi 3 giây và trước khi DBWn ghi block. | [Kiến trúc Oracle](/lessons/oca/01-kien-truc/) |
+| Library cache | Phần của shared pool chứa SQL, PL/SQL đã parse và execution plan để dùng lại. | [Kiến trúc Oracle](/lessons/oca/01-kien-truc/) |
+| Listener | Tiến trình nhận kết nối mạng (mặc định cổng 1521) và chuyển tới service của database; cấu hình `listener.ora`, quản lý bằng `lsnrctl`. | [Oracle Net](/lessons/oca/04-oracle-net/) |
+| Local undo | Chế độ mặc định từ 12.2 khi tạo CDB: mỗi PDB có undo tablespace riêng (`LOCAL_UNDO_ENABLED`). | [Multitenant](/lessons/ocp/06-multitenant/) |
+| Lock | Cơ chế bảo vệ dữ liệu khi truy cập đồng thời: row lock (TX) và table lock (TM); người đọc không chặn người ghi. | [Concurrency & lock](/lessons/oca/09-concurrency-lock/) |
+| Log switch | LGWR chuyển sang nhóm online redo log kế tiếp, kéo theo checkpoint và (ở ARCHIVELOG) việc archive nhóm cũ. | [Kiến trúc Oracle](/lessons/oca/01-kien-truc/) |
+
+## M
+
+| Thuật ngữ | Định nghĩa | Xem thêm |
+|---|---|---|
+| Media recovery | Khôi phục datafile từ backup rồi apply archived log và online redo để đưa về trạng thái mong muốn. | [Recovery](/lessons/ocp/04-recovery/) |
+| MMON (Manageability Monitor) | Tiến trình chụp snapshot AWR và phát cảnh báo ngưỡng; MMNL hỗ trợ ghi dữ liệu ASH xuống đĩa. | [AWR, ASH, ADDM](/tuning/awr-ash-addm/) |
+| Mount | Trạng thái instance đã đọc control file nhưng chưa mở datafile; dùng để bật ARCHIVELOG, đổi tên file, recovery cả database. | [Quản lý instance](/lessons/oca/03-quan-ly-instance/) |
+| MRP (Managed Recovery Process) | Tiến trình MRP0 trên physical standby apply redo nhận từ primary. | [Data Guard](/architectures/data-guard/) |
+| MTTR target | Tham số `FAST_START_MTTR_TARGET` (giây) đặt thời gian instance recovery mong muốn, điều khiển tần suất ghi checkpoint. | [Khái niệm backup & recovery](/lessons/ocp/01-backup-recovery-khai-niem/) |
+| Multiplexing | Giữ nhiều bản sao giống nhau của control file hoặc member redo log trên các đĩa khác nhau để chống mất file. | [Khái niệm backup & recovery](/lessons/ocp/01-backup-recovery-khai-niem/) |
+| Multitenant | Kiến trúc CDB/PDB; từ 19c được tạo tối đa 3 PDB người dùng mỗi CDB mà không cần license Multitenant. | [Multitenant CDB/PDB](/architectures/multitenant-cdb-pdb/) |
+
+<!-- N-Z: C-GLO-02 -->
