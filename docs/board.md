@@ -38,7 +38,8 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | ID | Agent | Task | Trạng thái |
 | --- | --- | --- | --- |
 | UX-02 | UI/UX | Trang demo 3 phương án style để Tai chọn | Xong |
-| UX-03 | UI/UX | Áp style Tai chọn | Chờ Tai |
+| UX-03a | UI/UX | Demo giao diện kiểu khóa học (giống Udemy), màu ocean blue | Đang làm (UI/UX) |
+| UX-03b | Dev | Áp giao diện đã duyệt vào web | Chờ Tai duyệt UX-03a |
 
 ## Đợt 2: Dev (từ báo cáo SA/BA/UI-UX)
 | ID | Agent | Task | Trạng thái |
@@ -69,15 +70,15 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | Q-02 | Dev | Khôi phục câu bị sót (082 #50, 64, 71; 083 23q #5, 12, 27) | Xong |
 | Q-04 | Dev | Sửa id câu hỏi bị trùng (082: 10, 083: 7, 061: 1) | Xong |
 | Q-05 | Dev | Sửa gán chủ đề: câu SQL bị xếp vào backup-recovery (082) | Chờ |
-| Q-06 | Dev | Cờ thiếu hình minh họa (exhibit) cho câu dài/"command"/"parameters" (BUG-T04-01/02) | Đang làm (Dev) |
+| Q-06 | Dev | Cờ thiếu hình minh họa (exhibit) cho câu dài/"command"/"parameters" (BUG-T04-01/02) | Chờ (bị ngắt do giới hạn token, giao lại) |
 | Q-07 | Dev | Gộp câu trùng 083 8a54dee4fc và 8a54dee4fc-2 | Chờ |
 | Q-08 | DBA | Rà 4 đáp án dump nghi sai (082: 7301990099, bb3a695d66, 17f86ae402, e84bc6373d) | Chờ |
 | Q-03 | Dev | Lấy đáp án bộ 72q (docx/pdf đánh dấu bằng định dạng) và 1Z0-060 | Chờ |
 | Q-10 | DBA | Giải thích tiếng Việt 082: chủ đề undo | Xong |
 | Q-11 | DBA | Giải thích tiếng Việt 082: chủ đề network | Xong |
 | Q-12 | DBA | Giải thích tiếng Việt 082: chủ đề backup-recovery | Xong |
-| Q-13 | DBA | Giải thích tiếng Việt 082: chủ đề security | Đang làm (DBA) |
-| Q-14 | DBA | Giải thích tiếng Việt 082: chủ đề instance | Đang làm (DBA) |
+| Q-13 | DBA | Giải thích tiếng Việt 082: chủ đề security | Xong |
+| Q-14 | DBA | Giải thích tiếng Việt 082: chủ đề instance | Xong |
 | Q-15 | DBA | Giải thích tiếng Việt 082: chủ đề storage-space | Chờ |
 | Q-16 | DBA | Giải thích tiếng Việt 082: chủ đề install-upgrade | Chờ |
 | Q-17 | DBA | Giải thích tiếng Việt 082: chủ đề data-movement | Chờ |
@@ -95,11 +96,11 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | --- | --- | --- | --- |
 | T-01 | Tester | Test plan | Xong |
 | T-02 | Tester | Script kiểm tra link nội bộ | Xong |
-| T-03a | Tester | E2E: cài Playwright + test lộ trình, điều hướng, base path | Đang làm (Tester) |
+| T-03a | Tester | E2E: cài Playwright + test lộ trình, điều hướng, base path | Chờ (bị ngắt do giới hạn token, giao lại) |
 | T-03b | Tester | E2E: luyện tập + tổng kết phiên (fixture giả) | Chờ |
 | T-03c | Tester | E2E: thi mô phỏng (timer, mark, review, reload, score) | Chờ |
 | T-04 | Tester | Soát 20 câu ngẫu nhiên so với nguồn | Xong |
-| P-01 | Tai | Chọn cách host + tạo repo trống | Chờ Tai |
+| P-01 | Tai | Tạo repo trống oracle-oca-ocp-study (public, đã chọn) | Chờ Tai |
 | P-02 | Tai | Tạo project Supabase free, gửi URL + anon key | Chờ Tai |
 | P-03 | Điều phối | Push code, bật Pages, cấu hình biến | Chờ |
 | P-04 | Điều phối | Hướng dẫn cấu hình Supabase (schema, email template, redirect) | Chờ |
