@@ -1,0 +1,16 @@
+---
+/* UX-03b-4: on lesson/lab pages, inject the "Đánh dấu hoàn thành" button + notes tabs
+ * island above the default footer (which carries the restyled Pagination). Other pages
+ * get the default footer untouched. */
+import Default from '@astrojs/starlight/components/Footer.astro';
+import LessonFooter from '../LessonFooter.tsx';
+
+const { id, entry } = Astro.locals.starlightRoute;
+// Lessons and labs are the "reading" screens; skip their section index pages.
+const isReading = /^(lessons|labs)\//.test(id) && !/\/index$/.test(id) && id !== 'lessons' && id !== 'labs';
+const description = entry.data.description;
+---
+
+{isReading && <LessonFooter slug={id} description={description} client:only="react" />}
+
+<Default {...Astro.props}><slot /></Default>

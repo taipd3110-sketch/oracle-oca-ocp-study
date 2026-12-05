@@ -1,0 +1,173 @@
+/* UX-03b-4 — Lesson-reading screen (course-player look).
+ * Spec: docs/reports/ux-03a.md §4. Tokens come from theme.css (ocean set, UX-03b-1).
+ * This file is NOT in a cascade layer, so it wins over Starlight's @layer starlight.core
+ * defaults without !important. Only reads theme tokens; does not redefine them. */
+
+/* ===== Shared icon masks (stroke SVGs, tinted with currentColor via mask) ===== */
+:root {
+  --ic-doc: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 3v5h5M9 13h6M9 17h6'/%3E%3C/svg%3E");
+  --ic-lab: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 3h6M10 3v6L4.5 18.5A2 2 0 0 0 6.2 21.5h11.6a2 2 0 0 0 1.7-3L14 9V3'/%3E%3Cpath d='M7.5 15h9'/%3E%3C/svg%3E");
+  --ic-quiz: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='3' width='16' height='18' rx='2'/%3E%3Cpath d='m8 9 1.5 1.5L12 8M8 15l1.5 1.5L12 14M14 9.5h2.5M14 15.5h2.5'/%3E%3C/svg%3E");
+  --ic-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+  --lsn-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* ===== Content sidebar → course-content list ===== */
+#starlight__sidebar .sidebar-content { padding-top: var(--space-2, 8px); }
+
+/* Section groups */
+#starlight__sidebar .top-level > li + li { margin-top: var(--space-3, 12px); }
+#starlight__sidebar summary {
+  padding: 10px 10px;
+  border-radius: var(--radius-sm, 6px);
+}
+#starlight__sidebar summary:hover { background: var(--surface-2); }
+#starlight__sidebar .group-label .large {
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* Lesson / lab / quiz rows */
+#starlight__sidebar a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm, 6px);
+  color: var(--sl-color-gray-2);
+  line-height: 1.4;
+}
+#starlight__sidebar a > span:first-child { flex: 1; min-width: 0; }
+
+/* Type icon by path (default = lesson/doc) */
+#starlight__sidebar a::before {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background-color: var(--sl-color-accent);
+  -webkit-mask: var(--ic-doc) center / contain no-repeat;
+  mask: var(--ic-doc) center / contain no-repeat;
+  opacity: 0.85;
+}
+#starlight__sidebar a[href*="/labs/"]::before,
+#starlight__sidebar a[href*="/lab-"]::before {
+  background-color: var(--accent);
+  -webkit-mask-image: var(--ic-lab);
+  mask-image: var(--ic-lab);
+}
+#starlight__sidebar a[href*="/luyen-thi"]::before {
+  background-color: var(--warn);
+  -webkit-mask-image: var(--ic-quiz);
+  mask-image: var(--ic-quiz);
+}
+
+/* Current row: tint + left accent border (not Starlight's solid fill) */
+#starlight__sidebar a[aria-current="page"],
+#starlight__sidebar a[aria-current="page"]:hover,
+#starlight__sidebar a[aria-current="page"]:focus {
+  color: var(--sl-color-white);
+  background: var(--sl-color-accent-low);
+  box-shadow: inset 3px 0 0 var(--sl-color-accent);
+  font-weight: 600;
+}
+
+/* Done mark (added client-side by the Sidebar override script) */
+#starlight__sidebar a.done::after {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background-color: var(--ok);
+  -webkit-mask: var(--ic-check) center / contain no-repeat;
+  mask: var(--ic-check) center / contain no-repeat;
+}
+#starlight__sidebar a.done > span:first-child { color: var(--text-muted); }
+
+/* ===== Pagination → Bài trước / Bài tiếp buttons ===== */
+.pagination-links { gap: var(--space-3, 12px); margin-top: var(--space-6, 32px); }
+.pagination-links a {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 6px);
+  padding: 12px 16px;
+  box-shadow: none;
+  color: var(--sl-color-white);
+  transition: border-color var(--dur, .18s) var(--ease, ease), background-color var(--dur, .18s) var(--ease, ease);
+}
+.pagination-links a:hover { border-color: var(--sl-color-accent); background: var(--surface-2); }
+.pagination-links a[rel="next"] {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: #fff;
+}
+.pagination-links a[rel="next"]:hover { background: var(--btn-primary-hover); border-color: var(--btn-primary-hover); }
+.pagination-links a[rel="next"] .link-title,
+.pagination-links a[rel="prev"] .link-title { color: inherit; }
+.pagination-links .link-title {
+  font-size: var(--sl-text-base, 1rem);
+  font-weight: 600;
+}
+/* "Bài trước"/"Bài tiếp" direction label above the lesson title */
+.pagination-links a > span:not(.link-title) { font-size: var(--sl-text-xs, .75rem); opacity: .8; }
+
+/* ===== Lesson footer island (mark complete + notes/tabs) ===== */
+.lesson-footer { margin-top: var(--space-6, 32px); border-top: 1px solid var(--border); padding-top: var(--space-5, 24px); }
+.lesson-footer .lesson-actions { display: flex; align-items: center; gap: var(--space-3, 12px); flex-wrap: wrap; }
+.lesson-footer .mark-done {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: var(--tap, 44px); padding: 0 18px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm, 6px);
+  background: var(--card-bg); color: var(--sl-color-white);
+  font: inherit; font-weight: 600; cursor: pointer;
+  transition: border-color var(--dur, .18s) var(--ease, ease), background-color var(--dur, .18s) var(--ease, ease);
+}
+.lesson-footer .mark-done:hover { border-color: var(--sl-color-accent); }
+.lesson-footer .mark-done[aria-pressed="true"] {
+  background: var(--ok-bg); color: var(--ok); border-color: var(--ok);
+}
+.lesson-footer .mark-done .ic {
+  width: 18px; height: 18px; flex: none;
+  background-color: currentColor;
+  -webkit-mask: var(--ic-check) center / contain no-repeat;
+  mask: var(--ic-check) center / contain no-repeat;
+}
+
+/* Tabs under the lesson */
+.lesson-footer .tabs-area { margin-top: var(--space-5, 24px); }
+.lesson-footer .tablist { display: flex; gap: var(--space-2, 8px); border-bottom: 1px solid var(--border); margin-bottom: var(--space-4, 16px); overflow-x: auto; }
+.lesson-footer .tab {
+  background: none; border: 0; border-bottom: 3px solid transparent;
+  padding: 0 6px; min-height: 48px; margin-right: var(--space-3, 12px);
+  font: inherit; font-weight: 700; color: var(--text-muted); cursor: pointer; white-space: nowrap;
+}
+.lesson-footer .tab[aria-selected="true"] { color: var(--sl-color-white); border-bottom-color: var(--sl-color-accent); }
+.lesson-footer .tab:hover { color: var(--sl-color-white); }
+.lesson-footer .tabpanel[hidden] { display: none; }
+.lesson-footer .notes textarea {
+  width: 100%; min-height: 130px; border-radius: var(--radius, 10px);
+  border: 1px solid var(--border-strong); background: var(--card-bg);
+  color: inherit; padding: 12px; resize: vertical; line-height: 1.6; font: inherit;
+}
+.lesson-footer .notes .row { display: flex; align-items: center; gap: var(--space-3, 12px); margin-top: var(--space-3, 12px); font-size: var(--sl-text-sm, .875rem); }
+.lesson-footer .notes .save {
+  min-height: var(--tap, 44px); padding: 0 18px; border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--btn-primary-bg); background: var(--btn-primary-bg); color: #fff;
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.lesson-footer .notes .save:hover { background: var(--btn-primary-hover); border-color: var(--btn-primary-hover); }
+.lesson-footer .notes .status { color: var(--text-muted); }
+
+.lesson-footer :focus-visible,
+#starlight__sidebar a:focus-visible,
+.pagination-links a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+@media (max-width: 640px) {
+  .lesson-footer .lesson-actions .mark-done { width: 100%; justify-content: center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #starlight__sidebar a, .pagination-links a, .lesson-footer .mark-done { transition: none; }
+}

@@ -1,0 +1,33 @@
+---
+/* UX-03b-4: Prev/Next restyled as "Bài trước" / "Bài tiếp" buttons.
+ * Same markup shape as Starlight's default Pagination (.pagination-links, rel, .link-title)
+ * so lesson.css styling applies; only the direction labels are localized to lessons. */
+import { Icon } from '@astrojs/starlight/components';
+
+const { dir, pagination } = Astro.locals.starlightRoute;
+const { prev, next } = pagination;
+const isRtl = dir === 'rtl';
+---
+
+<div class="pagination-links print:hidden" dir={dir}>
+  {prev && (
+    <a href={prev.href} rel="prev">
+      <Icon name={isRtl ? 'right-arrow' : 'left-arrow'} size="1.5rem" />
+      <span>
+        Bài trước
+        <br />
+        <span class="link-title">{prev.label}</span>
+      </span>
+    </a>
+  )}
+  {next && (
+    <a href={next.href} rel="next">
+      <Icon name={isRtl ? 'left-arrow' : 'right-arrow'} size="1.5rem" />
+      <span>
+        Bài tiếp
+        <br />
+        <span class="link-title">{next.label}</span>
+      </span>
+    </a>
+  )}
+</div>

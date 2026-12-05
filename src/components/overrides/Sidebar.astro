@@ -1,0 +1,42 @@
+---
+/* UX-03b-4: wraps Starlight's default content sidebar and adds live "done" ticks.
+ * Low risk: renders the default sidebar unchanged, then a small client script marks
+ * links whose slug is completed in localStorage progress (items). Degrades gracefully. */
+import Default from '@astrojs/starlight/components/Sidebar.astro';
+---
+
+<Default {...Astro.props}><slot /></Default>
+
+<script>
+  const KEY = 'oracle-study-progress-v1';
+  const BASE = import.meta.env.BASE_URL || '/';
+
+  function slugFromHref(href: string): string {
+    try {
+      const path = new URL(href, location.origin).pathname;
+      let s = path.startsWith(BASE) ? path.slice(BASE.length) : path;
+      return s.replace(/^\/+/, '').replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
+  }
+
+  function markDone() {
+    let items: Record<string, true> = {};
+    try {
+      items = (JSON.parse(localStorage.getItem(KEY) || '{}').items) || {};
+    } catch {
+      return;
+    }
+    const links = document.querySelectorAll<HTMLAnchorElement>('#starlight__sidebar a[href]');
+    links.forEach((a) => {
+      const done = items[slugFromHref(a.getAttribute('href') || '')] === true;
+      a.classList.toggle('done', done);
+    });
+  }
+
+  markDone();
+  // Re-run after client-side navigation (if enabled) and when this page's lesson footer toggles completion.
+  document.addEventListener('astro:page-load', markDone);
+  window.addEventListener('oracle-items-changed', markDone);
+</script>
