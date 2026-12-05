@@ -71,9 +71,9 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | Q-04 | Dev | Sửa id câu hỏi bị trùng (082: 10, 083: 7, 061: 1) | Xong |
 | Q-05 | Dev | Sửa gán chủ đề: câu SQL bị xếp vào backup-recovery (082) | Chờ |
 | Q-06 | Dev | Cờ thiếu hình minh họa (exhibit) cho câu dài/"command"/"parameters" (BUG-T04-01/02) | Xong |
-| Q-07 | Dev | Gộp câu trùng 083 8a54dee4fc và 8a54dee4fc-2 | Chờ |
+| Q-07 | Dev | Gộp câu trùng 083 8a54dee4fc và 8a54dee4fc-2 | Đang làm (Dev) |
 | Q-08 | DBA | Rà 4 đáp án dump nghi sai (082: 7301990099, bb3a695d66, 17f86ae402, e84bc6373d) | Chờ |
-| T-05 | Dev | BUG-T03-01: TodayCard khi hoàn thành hết 30 ngày | Chờ |
+| T-05 | Dev | BUG-T03-01: TodayCard khi hoàn thành hết 30 ngày | Đang làm (Dev) |
 | Q-09 | DBA | Rà đáp án dump nghi sai storage-space (10 câu) gộp vào Q-08 | Chờ |
 | Q-03 | Dev | Lấy đáp án bộ 72q (docx/pdf đánh dấu bằng định dạng) và 1Z0-060 | Chờ |
 | Q-10 | DBA | Giải thích tiếng Việt 082: chủ đề undo | Xong |
