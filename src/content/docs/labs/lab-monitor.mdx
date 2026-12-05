@@ -1,0 +1,556 @@
+---
+title: "Lab 23 · Kiểm tra sức khỏe database hằng ngày"
+description: Tập chạy bộ kiểm tra buổi sáng của DBA 19c, gồm instance/PDB, alert log, listener, session và wait, giả lập blocking lock rồi xử lý, top SQL, tablespace/temp/undo, FRA và archive log, backup RMAN, job lỗi, object invalid, sau đó điền báo cáo sáng. Khoảng 60 phút.
+sidebar:
+  order: 23
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~60 phút · **Bài học:** [/lessons/oca/09-concurrency-lock/](/lessons/oca/09-concurrency-lock/), [/lessons/ocp/07-performance-awr/](/lessons/ocp/07-performance-awr/) · **Chủ đề thi:** ôn tổng hợp 1Z0-082 (Managing Undo, Locks, Storage) và 1Z0-083 (Backup, Monitoring Performance)
+
+Lab này dựng lại thành bài tập có kịch bản từ script giám sát hằng ngày trong tài liệu nguồn. Bản đầy đủ đã làm sạch (thêm biến thể cho RAC, AWR, ASM, distributed transaction) nằm ở [Giám sát hằng ngày](/commands/monitor-hang-ngay/). Ở đây mỗi mục chỉ giữ câu lệnh cốt lõi, kèm cách đọc kết quả và ngưỡng cảnh báo.
+
+## Mục tiêu
+
+- Chạy một checklist buổi sáng theo thứ tự cố định: instance và PDB còn sống → alert log → listener → session/wait → blocking → top SQL → dung lượng → FRA/archive → backup → job → object invalid.
+- Đọc alert log bằng ADRCI và bằng `V$DIAG_ALERT_EXT`.
+- Giả lập blocking lock bằng hai session, tìm ra session chặn bằng `BLOCKING_SESSION` và xử lý an toàn (hỏi chủ session trước, kill sau).
+- Tìm top SQL theo elapsed time và CPU trong `V$SQLSTATS`.
+- Đánh giá tablespace, temp, undo, FRA theo ngưỡng 85% (cảnh báo) và 97% (nguy hiểm).
+- Kiểm tra backup RMAN gần nhất, scheduler job lỗi và object invalid, rồi ghi lại vào bảng báo cáo sáng.
+
+## Chuẩn bị
+
+- CDB `ORCLCDB`, PDB `ORCLPDB1` đang mở; database đã ở chế độ `ARCHIVELOG` và có ít nhất một bản backup RMAN (Lab 13 và Lab 14). Nếu chưa có, các bước archive log và backup vẫn chạy được nhưng sẽ trả về ít hoặc không có dòng nào.
+- User `DBA1` (role DBA) trong ORCLPDB1 như các lab trước.
+- Bốn cửa sổ terminal với OS user `oracle`:
+  - **ROOT**: `sqlplus / as sysdba` (ở CDB$ROOT, xem được mọi container).
+  - **MON**: `sqlplus dba1/oracle_4U@localhost:1521/orclpdb1`.
+  - **S1**, **S2**: session của user thử nghiệm `LAB23`.
+- Mọi lệnh trong lab dùng `V$` cho single instance. Trên RAC đổi sang `GV$` và thêm `inst_id`, như trong trang tham chiếu.
+
+<Aside>
+**Về script nguồn:** script gốc lọc theo tên user, tên máy và `sql_id` của hệ thống thật. Lab này đã bỏ hết các giá trị đó, thay bằng user `LAB23` và biến SQL*Plus (`&sid`, `&serial`). Khi áp dụng ở công ty, hãy thay bằng danh sách schema ứng dụng của bạn chứ đừng sao chép bộ lọc cứng.
+</Aside>
+
+## Các bước
+
+### Phần A – Checklist buổi sáng: instance, PDB, alert log, listener
+
+<Steps>
+
+1. **Instance và database còn sống không** (cửa sổ ROOT)
+
+   ```sql
+   SQL> SET LINESIZE 200 PAGESIZE 100
+   SQL> SELECT instance_name, status, database_status,
+               TO_CHAR(startup_time, 'YYYY-MM-DD HH24:MI') AS startup
+        FROM   v$instance;
+   SQL> SELECT name, open_mode, log_mode, database_role FROM v$database;
+   ```
+
+   Kết quả mong đợi (rút gọn):
+
+   ```text
+   INSTANCE_NAME  STATUS  DATABASE_STATUS  STARTUP
+   ORCLCDB        OPEN    ACTIVE           2026-12-01 07:58
+
+   NAME     OPEN_MODE   LOG_MODE    DATABASE_ROLE
+   ORCLCDB  READ WRITE  ARCHIVELOG  PRIMARY
+   ```
+
+   Kiểm tra: `STATUS` = `OPEN`, `DATABASE_STATUS` = `ACTIVE` (không phải `SUSPENDED`/`QUIESCED`). Nếu `STARTUP` mới hơn lần kiểm tra hôm qua mà không có lịch bảo trì thì instance đã bị restart, hãy tìm nguyên nhân trong alert log ở bước 3.
+
+2. **PDB nào đang mở, PDB nào sẽ tự mở sau restart**
+
+   ```sql
+   SQL> SHOW PDBS
+   SQL> SELECT con_name, state FROM dba_pdb_saved_states;
+   ```
+
+   ```text
+       CON_ID CON_NAME     OPEN MODE  RESTRICTED
+            2 PDB$SEED     READ ONLY  NO
+            3 ORCLPDB1     READ WRITE NO
+
+   CON_NAME   STATE
+   ORCLPDB1   OPEN
+   ```
+
+   Kiểm tra: mọi PDB ứng dụng ở `READ WRITE` và `RESTRICTED` = `NO`. `RESTRICTED = YES` thường do PDB có lỗi lúc plug-in hoặc sau patch, xem `PDB_PLUG_IN_VIOLATIONS`. PDB không có trong `DBA_PDB_SAVED_STATES` sẽ nằm ở `MOUNTED` sau mỗi lần restart CDB.
+
+3. **Đọc alert log 24 giờ qua bằng SQL**
+
+   ```sql
+   SQL> COLUMN msg FORMAT A110
+   SQL> SELECT TO_CHAR(originating_timestamp, 'MM-DD HH24:MI:SS') AS ts,
+               con_id, SUBSTR(message_text, 1, 110) AS msg
+        FROM   v$diag_alert_ext
+        WHERE  originating_timestamp > SYSTIMESTAMP - INTERVAL '1' DAY
+        AND   (message_text LIKE '%ORA-%'
+               OR message_text LIKE '%TNS-%'
+               OR message_text LIKE '%Checkpoint not complete%'
+               OR message_text LIKE '%Errors in file%')
+        ORDER  BY originating_timestamp;
+   ```
+
+   Kết quả mong đợi trên lab sạch: `no rows selected`, hoặc vài dòng `ORA-` từ các lab trước. Kiểm tra: mọi `ORA-00600`, `ORA-07445`, `ORA-04031`, `ORA-01555`, `ORA-00257`, `ORA-19809` đều phải ghi vào báo cáo. `V$DIAG_ALERT_EXT` đọc file `log.xml` nên luôn lọc theo thời gian để truy vấn không chậm.
+
+4. **Đọc alert log bằng ADRCI** (cửa sổ terminal riêng, ở shell)
+
+   ```bash
+   $ adrci
+   adrci> show homes
+   adrci> set home diag/rdbms/orclcdb/ORCLCDB
+   adrci> show alert -tail 30
+   adrci> show alert -p "message_text like '%ORA-%' and originating_timestamp > systimestamp-1" -term
+   adrci> show problem
+   adrci> exit
+   ```
+
+   Kiểm tra: `show problem` liệt kê các critical error (ORA-600, ORA-7445…) mà ADR đã đóng gói thành incident. Danh sách rỗng là tốt. Nếu có, ghi lại `PROBLEM_KEY` để mở SR với Oracle Support (dùng `ips pack problem` để gom file).
+
+5. **Listener và dịch vụ**
+
+   ```bash
+   $ lsnrctl status
+   ```
+
+   ```text
+   Service "ORCLCDB" has 1 instance(s).
+     Instance "ORCLCDB", status READY, has 1 handler(s) for this service...
+   Service "orclpdb1" has 1 instance(s).
+     Instance "ORCLCDB", status READY, has 1 handler(s) for this service...
+   The command completed successfully
+   ```
+
+   Kiểm tra: dịch vụ của từng PDB ứng dụng có trạng thái `READY`. `UNKNOWN` nghĩa là dịch vụ khai báo tĩnh trong `listener.ora` chứ không phải do instance đăng ký động. Thử kết nối thật: `sqlplus dba1/oracle_4U@localhost:1521/orclpdb1` phải vào được ngay.
+
+</Steps>
+
+### Phần B – Session, wait và blocking lock
+
+<Steps>
+
+1. **Tạo user và bảng thử nghiệm** (cửa sổ MON)
+
+   ```sql
+   SQL> CREATE USER lab23 IDENTIFIED BY oracle_4U
+          DEFAULT TABLESPACE users QUOTA 50M ON users;
+   SQL> GRANT CREATE SESSION, CREATE TABLE, CREATE PROCEDURE TO lab23;
+   SQL> CREATE TABLE lab23.accounts (id NUMBER PRIMARY KEY, balance NUMBER);
+   SQL> INSERT INTO lab23.accounts VALUES (1, 1000);
+   SQL> INSERT INTO lab23.accounts VALUES (2, 2000);
+   SQL> COMMIT;
+   ```
+
+   Kiểm tra: `SELECT COUNT(*) FROM lab23.accounts;` trả về 2.
+
+2. **Đếm session theo user và trạng thái** (MON)
+
+   ```sql
+   SQL> SELECT username, status, COUNT(*) AS cnt
+        FROM   v$session
+        WHERE  type = 'USER'
+        GROUP  BY username, status
+        ORDER  BY cnt DESC;
+   ```
+
+   Kiểm tra: con số tăng bất thường so với hôm qua (ví dụ một user ứng dụng có hàng trăm session `INACTIVE`) thường là connection pool bị rò rỉ. Ghi tổng số session vào báo cáo và so với tham số `SESSIONS`/`PROCESSES` (xem `V$RESOURCE_LIMIT`).
+
+3. **Session đang ACTIVE đang chờ gì**
+
+   ```sql
+   SQL> SELECT sid, serial#, username, sql_id, state,
+               DECODE(state, 'WAITING', event, 'ON CPU') AS activity,
+               wait_class, ROUND(wait_time_micro / 1e6, 1) AS wait_s
+        FROM   v$session
+        WHERE  status = 'ACTIVE' AND type = 'USER'
+        AND    sid <> SYS_CONTEXT('USERENV', 'SID')
+        ORDER  BY wait_s DESC;
+   ```
+
+   Kiểm tra: lúc này gần như không có dòng nào. Trên hệ thống thật, chú ý session chờ `enq: TX - row lock contention`, `library cache lock`, `cursor: pin S wait on X`, `log file sync` lâu. Cột `STATE` khác `WAITING` nghĩa là đang chạy trên CPU (cột `EVENT` lúc đó là event chờ gần nhất, không phải hiện tại).
+
+4. **Top wait event của instance từ lúc khởi động** (ROOT)
+
+   ```sql
+   SQL> SELECT event, wait_class, total_waits,
+               ROUND(time_waited_micro / 1e6) AS waited_s,
+               ROUND(time_waited_micro / NULLIF(total_waits, 0) / 1000, 2) AS avg_ms
+        FROM   v$system_event
+        WHERE  wait_class <> 'Idle'
+        ORDER  BY time_waited_micro DESC
+        FETCH FIRST 10 ROWS ONLY;
+   ```
+
+   Kiểm tra: số này cộng dồn từ lúc startup nên chỉ có ý nghĩa khi so sánh với hôm qua, hoặc khi xem `AVG_MS` (ví dụ `db file sequential read` trên 10–20 ms là I/O chậm, `log file sync` trên vài ms là redo ghi chậm). Muốn xem trong một khoảng thời gian thì dùng ASH/AWR (cần Diagnostics Pack), xem mục 5 của trang tham chiếu.
+
+5. **Giả lập blocking: S1 giữ lock mà không commit** (cửa sổ S1)
+
+   ```sql
+   $ sqlplus lab23/oracle_4U@localhost:1521/orclpdb1
+   SQL> UPDATE accounts SET balance = balance - 100 WHERE id = 1;
+   1 row updated.
+   ```
+
+   Không commit, không rollback. Đây là tình huống hay gặp nhất ngoài đời: một người mở tool, sửa dữ liệu rồi đi họp.
+
+6. **S2 cập nhật cùng dòng và bị treo** (cửa sổ S2)
+
+   ```sql
+   $ sqlplus lab23/oracle_4U@localhost:1521/orclpdb1
+   SQL> UPDATE accounts SET balance = balance + 100 WHERE id = 1;
+   ```
+
+   Kết quả mong đợi: con trỏ đứng yên, không có thông báo. S2 đang chờ `enq: TX - row lock contention`.
+
+7. **Tìm ai đang bị chặn và ai đang chặn** (MON)
+
+   ```sql
+   SQL> SELECT sid, serial#, username, event, blocking_session,
+               final_blocking_session, ROUND(wait_time_micro / 1e6) AS wait_s, sql_id
+        FROM   v$session
+        WHERE  blocking_session IS NOT NULL;
+   ```
+
+   ```text
+   SID  SERIAL#  USERNAME  EVENT                          BLOCKING_SESSION  FINAL_BLOCKING_SESSION  WAIT_S
+   268  41022    LAB23     enq: TX - row lock contention  45                45                      37
+   ```
+
+   Xem thông tin của session chặn (thay `45` bằng giá trị `BLOCKING_SESSION` của bạn):
+
+   ```sql
+   SQL> SELECT s.sid, s.serial#, s.username, s.status, s.event, s.program,
+               s.prev_sql_id, t.start_time, t.used_urec
+        FROM   v$session s LEFT JOIN v$transaction t ON t.addr = s.taddr
+        WHERE  s.sid = &blocker_sid;
+   ```
+
+   ```text
+   SID  SERIAL#  USERNAME  STATUS    EVENT                       PROGRAM          START_TIME         USED_UREC
+   45   18871    LAB23     INACTIVE  SQL*Net message from client sqlplus@lab19c   12/05/26 08:41:10  1
+   ```
+
+   Kiểm tra: session chặn ở trạng thái `INACTIVE` và đang chờ `SQL*Net message from client`, tức là nó không làm gì cả, chỉ đang giữ một transaction chưa kết thúc. `USED_UREC` là số undo record, cho biết rollback sẽ tốn bao nhiêu nếu kill.
+
+8. **Lock nằm trên object nào, ở mode nào**
+
+   ```sql
+   SQL> SELECT o.owner, o.object_name, lo.session_id AS sid,
+               DECODE(lo.locked_mode, 2, 'Row-S (SS)', 3, 'Row-X (SX)',
+                      4, 'Share', 5, 'S/Row-X (SSX)', 6, 'Exclusive',
+                      TO_CHAR(lo.locked_mode)) AS mode_held
+        FROM   v$locked_object lo JOIN dba_objects o ON o.object_id = lo.object_id;
+
+   SQL> SELECT sid, type, lmode, request, block, ctime
+        FROM   v$lock
+        WHERE  type IN ('TX', 'TM') AND (block = 1 OR request > 0);
+   ```
+
+   Kiểm tra: cả hai session giữ TM lock mode 3 (Row-X) trên `ACCOUNTS`, nên không chặn nhau ở cấp bảng. Ở cấp dòng, S1 giữ TX lock với `BLOCK = 1`, S2 xin TX lock (`REQUEST = 6`) trên cùng transaction của S1.
+
+9. **Xử lý đúng quy trình**
+
+   Thứ tự an toàn: (1) xác định chủ session qua `USERNAME`, `OSUSER`, `MACHINE`, `PROGRAM`; (2) liên hệ để họ tự commit hoặc rollback; (3) chỉ kill khi không liên hệ được hoặc có chỉ đạo, và ghi vào nhật ký vận hành.
+
+   Trong lab, giả sử không liên hệ được. Ở cửa sổ MON (thay SID và SERIAL# của session chặn):
+
+   ```sql
+   SQL> ALTER SYSTEM KILL SESSION '&blocker_sid,&blocker_serial' IMMEDIATE;
+   System altered.
+   ```
+
+   Kết quả mong đợi: cửa sổ S2 lập tức in `1 row updated.` Ở S1, lệnh kế tiếp báo `ORA-00028: your session has been killed` (một số client báo `ORA-03113`/`ORA-03135`). Transaction của S1 bị rollback, `BALANCE` của dòng 1 trở về 1000 trước khi S2 cộng thêm.
+
+   Kiểm tra lại ở MON: truy vấn ở bước 7 trả về `no rows selected`. Ở S2 chạy `ROLLBACK;` để trả bảng về trạng thái ban đầu.
+
+   <Aside type="caution">
+   Kill session sẽ rollback toàn bộ transaction của nó; transaction lớn (`USED_UREC` hàng triệu) có thể rollback lâu bằng thời gian đã chạy và vẫn giữ lock trong lúc đó. Không bao giờ kill session của background process hay của `SYS` khi chưa hiểu nó là gì. Chỉ dùng `kill -9` ở OS (lấy `SPID` từ `V$PROCESS` qua `V$SESSION.PADDR`) khi session đã ở trạng thái `KILLED` quá lâu, và kiểm tra hai lần rằng đó là process của user chứ không phải process nền. Phương án nhẹ hơn: `ALTER SYSTEM DISCONNECT SESSION '...' POST_TRANSACTION`.
+   </Aside>
+
+</Steps>
+
+### Phần C – Top SQL
+
+<Steps>
+
+1. **Tạo một câu SQL nặng** (cửa sổ S1, kết nối lại vì session cũ đã bị kill)
+
+   ```sql
+   $ sqlplus lab23/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT /* LAB23_HEAVY */ COUNT(*)
+        FROM   all_objects a,
+              (SELECT ROWNUM r FROM dual CONNECT BY LEVEL <= 200) b
+        WHERE  a.object_name LIKE '%A%';
+   ```
+
+   Chạy lệnh này 2–3 lần. Mỗi lần mất vài giây tới vài chục giây tùy máy.
+
+2. **Top 10 SQL theo elapsed time** (MON)
+
+   ```sql
+   SQL> COLUMN sql_text FORMAT A50
+   SQL> SELECT sql_id, executions AS execs,
+               ROUND(elapsed_time / 1e6, 1) AS ela_s,
+               ROUND(cpu_time / 1e6, 1)     AS cpu_s,
+               ROUND(elapsed_time / 1e6 / NULLIF(executions, 0), 2) AS ela_per_exec,
+               buffer_gets, disk_reads,
+               SUBSTR(sql_text, 1, 50) AS sql_text
+        FROM   v$sqlstats
+        WHERE  last_active_time > SYSDATE - 1
+        ORDER  BY elapsed_time DESC
+        FETCH FIRST 10 ROWS ONLY;
+   ```
+
+   Kiểm tra: câu `LAB23_HEAVY` nằm ở đầu hoặc gần đầu danh sách. Đổi `ORDER BY elapsed_time` thành `cpu_time` để xem top theo CPU. Khi `ELA_S` lớn hơn nhiều so với `CPU_S`, phần chênh lệch là thời gian chờ (I/O, lock…). Ghi `SQL_ID` vào báo cáo, sau đó xem kế hoạch thực thi bằng `SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR('&sql_id'));`.
+
+   Lưu ý: `V$SQLSTATS` cộng dồn từ lúc cursor được nạp vào shared pool và mất khi cursor bị đẩy ra, nên không phản ánh đúng "trong 24 giờ". Muốn top SQL của một khoảng thời gian quá khứ thì dùng AWR (`DBA_HIST_SQLSTAT`), xem mục 4 của trang tham chiếu.
+
+</Steps>
+
+### Phần D – Dung lượng: tablespace, temp, undo, FRA, archive log
+
+<Steps>
+
+1. **Tablespace của mọi container, tính theo dung lượng tối đa (kể cả autoextend)** (ROOT)
+
+   ```sql
+   SQL> SELECT c.name AS con_name, m.tablespace_name,
+               ROUND(m.used_space * t.block_size / 1048576)      AS used_mb,
+               ROUND(m.tablespace_size * t.block_size / 1048576) AS max_mb,
+               ROUND(m.used_percent, 1) AS pct_used,
+               CASE WHEN m.used_percent >= 97 THEN 'CRITICAL'
+                    WHEN m.used_percent >= 85 THEN 'WARNING'
+                    ELSE 'OK' END AS flag
+        FROM   cdb_tablespace_usage_metrics m
+        JOIN   cdb_tablespaces t
+               ON t.con_id = m.con_id AND t.tablespace_name = m.tablespace_name
+        JOIN   v$containers c ON c.con_id = m.con_id
+        ORDER  BY m.used_percent DESC;
+   ```
+
+   Kiểm tra: không có dòng `WARNING`/`CRITICAL` ở tablespace dữ liệu. 85% và 97% là ngưỡng mặc định của server-generated alert (xem `DBA_THRESHOLDS`). Tablespace undo thường có `PCT_USED` cao vì giữ extent `UNEXPIRED`, điều đó bình thường; kiểm tra undo ở bước 3.
+
+2. **Temp tablespace**
+
+   ```sql
+   SQL> SELECT c.name AS con_name, f.tablespace_name,
+               ROUND(f.tablespace_size / 1048576) AS size_mb,
+               ROUND(f.allocated_space / 1048576) AS alloc_mb,
+               ROUND(f.free_space / 1048576)      AS free_mb
+        FROM   cdb_temp_free_space f JOIN v$containers c ON c.con_id = f.con_id;
+   ```
+
+   Kiểm tra: `FREE_MB` gần 0 vào giờ cao điểm là dấu hiệu sắp gặp `ORA-01652`. Câu lệnh tìm session đang dùng nhiều temp (`V$TEMPSEG_USAGE`) có ở mục 6 trang tham chiếu.
+
+3. **Undo trong 24 giờ**
+
+   ```sql
+   SQL> SELECT con_id, MAX(maxquerylen) AS max_query_s,
+               MAX(tuned_undoretention) AS tuned_retention_s,
+               SUM(ssolderrcnt) AS ora_01555, SUM(nospaceerrcnt) AS no_space
+        FROM   v$undostat
+        WHERE  begin_time > SYSDATE - 1
+        GROUP  BY con_id;
+   ```
+
+   Kiểm tra: `ORA_01555` và `NO_SPACE` phải bằng 0. Nếu `MAX_QUERY_S` vượt `TUNED_RETENTION_S` thì undo không đủ cho query dài nhất. Với local undo (mặc định của CDB 19c tạo bằng DBCA), mỗi PDB có dòng riêng theo `CON_ID`.
+
+4. **Fast Recovery Area**
+
+   ```sql
+   SQL> SELECT ROUND(space_limit / 1073741824, 1)       AS limit_gb,
+               ROUND(space_used / 1073741824, 1)        AS used_gb,
+               ROUND(space_reclaimable / 1073741824, 1) AS reclaimable_gb,
+               ROUND((space_used - space_reclaimable) / space_limit * 100, 1) AS pct_real
+        FROM   v$recovery_file_dest;
+   SQL> SELECT file_type, percent_space_used, percent_space_reclaimable, number_of_files
+        FROM   v$recovery_area_usage;
+   ```
+
+   Kiểm tra: `PCT_REAL` (đã trừ phần có thể giải phóng) dưới 85%. Khi FRA đầy, archiver dừng và mọi transaction treo với `ORA-00257`/`ORA-19809`. Cách xử lý đúng là backup rồi xóa archive log bằng RMAN hoặc tăng `DB_RECOVERY_FILE_DEST_SIZE`, không xóa file bằng lệnh `rm`.
+
+5. **Lượng archive log sinh ra theo giờ**
+
+   ```sql
+   SQL> ALTER SYSTEM ARCHIVE LOG CURRENT;
+   SQL> SELECT TO_CHAR(TRUNC(completion_time, 'HH24'), 'YYYY-MM-DD HH24') AS hour,
+               COUNT(*) AS logs,
+               ROUND(SUM(blocks * block_size) / 1048576) AS mb
+        FROM   v$archived_log
+        WHERE  dest_id = 1 AND completion_time > SYSDATE - 1
+        GROUP  BY TRUNC(completion_time, 'HH24')
+        ORDER  BY 1;
+   ```
+
+   ```text
+   HOUR            LOGS    MB
+   2026-12-05 08      1    12
+   ```
+
+   Kiểm tra: có ít nhất một dòng cho giờ hiện tại (do lệnh `ARCHIVE LOG CURRENT`). Trên hệ thống thật, quy tắc kinh nghiệm phổ biến là không quá khoảng 4 lần log switch mỗi giờ lúc cao điểm; nhiều hơn thì cân nhắc tăng kích thước redo log. Giờ nào sinh redo đột biến so với thường ngày cần tìm job hoặc SQL gây ra. Bảng pivot 24 cột theo giờ trong 31 ngày có ở mục 7 trang tham chiếu.
+
+</Steps>
+
+### Phần E – Backup, job, object invalid
+
+<Steps>
+
+1. **Backup RMAN gần nhất** (ROOT)
+
+   ```sql
+   SQL> SELECT session_key, input_type, status,
+               TO_CHAR(start_time, 'YYYY-MM-DD HH24:MI') AS started,
+               time_taken_display, output_bytes_display
+        FROM   v$rman_backup_job_details
+        WHERE  start_time > SYSDATE - 7
+        ORDER  BY start_time DESC;
+
+   SQL> SELECT input_type, TO_CHAR(MAX(end_time), 'YYYY-MM-DD HH24:MI') AS last_ok
+        FROM   v$rman_backup_job_details
+        WHERE  status IN ('COMPLETED', 'COMPLETED WITH WARNINGS')
+        GROUP  BY input_type;
+   ```
+
+   Kiểm tra: `STATUS` = `COMPLETED`; có backup archivelog trong 24 giờ và backup database (`DB INCR` hoặc `DB FULL`) đúng lịch. Nếu có job `FAILED` hoặc `COMPLETED WITH ERRORS`, đọc log của chính job đó:
+
+   ```sql
+   SQL> SELECT output FROM v$rman_output WHERE session_key = &session_key ORDER BY recid;
+   ```
+
+2. **Tạo một scheduler job lỗi để có cái mà tìm** (MON)
+
+   ```sql
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_JOB(
+            job_name   => 'LAB23_FAIL_JOB',
+            job_type   => 'PLSQL_BLOCK',
+            job_action => 'BEGIN RAISE_APPLICATION_ERROR(-20023, ''Lab 23: job loi co y''); END;',
+            enabled    => TRUE,
+            auto_drop  => FALSE);
+        END;
+        /
+   ```
+
+   Job không có `start_date` nên chạy ngay một lần. Đợi vài giây.
+
+3. **Job lỗi trong 24 giờ, mọi container** (ROOT)
+
+   ```sql
+   SQL> SELECT con_id, owner, job_name, status, error#,
+               TO_CHAR(log_date, 'MM-DD HH24:MI') AS logged,
+               SUBSTR(additional_info, 1, 80) AS info
+        FROM   cdb_scheduler_job_run_details
+        WHERE  log_date > SYSTIMESTAMP - INTERVAL '1' DAY
+        AND    status <> 'SUCCEEDED'
+        ORDER  BY log_date DESC;
+   ```
+
+   ```text
+   CON_ID  OWNER  JOB_NAME        STATUS  ERROR#  INFO
+        3  DBA1   LAB23_FAIL_JOB  FAILED   20023  ORA-20023: Lab 23: job loi co y ...
+   ```
+
+   Kiểm tra: thấy `LAB23_FAIL_JOB` với `ERROR#` 20023. Ở MON chạy thêm `SELECT job_name, state, failure_count FROM dba_scheduler_jobs WHERE job_name = 'LAB23_FAIL_JOB';`, kết quả `STATE` = `FAILED`. Đồng thời kiểm tra job bị `BROKEN`/`DISABLED` và các automated maintenance task theo mục 9 trang tham chiếu.
+
+4. **Tạo một object invalid** (MON)
+
+   ```sql
+   SQL> CREATE TABLE lab23.tmp_t (n NUMBER);
+   SQL> CREATE OR REPLACE PROCEDURE lab23.p_tmp AS
+          v NUMBER;
+        BEGIN
+          SELECT COUNT(*) INTO v FROM lab23.tmp_t;
+        END;
+        /
+   SQL> DROP TABLE lab23.tmp_t PURGE;
+   ```
+
+   Procedure phụ thuộc vào bảng vừa bị xóa nên chuyển sang `INVALID`.
+
+5. **Đếm và biên dịch lại object invalid**
+
+   ```sql
+   SQL> SELECT owner, object_type, COUNT(*) AS cnt
+        FROM   dba_objects
+        WHERE  status = 'INVALID' AND oracle_maintained = 'N'
+        GROUP  BY owner, object_type
+        ORDER  BY owner;
+   ```
+
+   ```text
+   OWNER  OBJECT_TYPE  CNT
+   LAB23  PROCEDURE      1
+   ```
+
+   Tạo lại bảng rồi biên dịch theo schema:
+
+   ```sql
+   SQL> CREATE TABLE lab23.tmp_t (n NUMBER);
+   SQL> EXEC DBMS_UTILITY.COMPILE_SCHEMA(schema => 'LAB23', compile_all => FALSE);
+   SQL> SELECT object_name, status FROM dba_objects
+        WHERE  owner = 'LAB23' AND object_name = 'P_TMP';
+   ```
+
+   Kiểm tra: `P_TMP` trở lại `VALID`. Cột `ORACLE_MAINTAINED` (có từ 12c) giúp loại object của Oracle khỏi danh sách. Sau patch hoặc upgrade, biên dịch lại toàn database bằng `@?/rdbms/admin/utlrp.sql` với quyền SYS. Object invalid tăng đột ngột sau một lần deploy là việc cần báo ngay cho đội ứng dụng.
+
+</Steps>
+
+## Báo cáo sáng
+
+Sau khi chạy xong checklist, điền bảng sau (gửi qua email hoặc dán vào ticket vận hành). Cột "Trạng thái" dùng ba mức: OK, Cảnh báo, Nguy hiểm.
+
+| Hạng mục | Câu lệnh / nơi xem | Ngưỡng | Kết quả hôm nay | Trạng thái | Hành động |
+|---|---|---|---|---|---|
+| Instance, PDB | `V$INSTANCE`, `SHOW PDBS` | OPEN, READ WRITE, không restart ngoài kế hoạch | | | |
+| Alert log 24 giờ | `V$DIAG_ALERT_EXT`, ADRCI | Không có ORA-600/7445/4031/1555/257 | | | |
+| Listener | `lsnrctl status` | Dịch vụ PDB ở READY | | | |
+| Session | `V$SESSION` | Dưới 80% của `SESSIONS`/`PROCESSES` | | | |
+| Blocking | `BLOCKING_SESSION` | Không có chờ lock quá 5 phút | | | |
+| Top SQL | `V$SQLSTATS` | Không có SQL mới lọt top 5 | | | |
+| Tablespace | `CDB_TABLESPACE_USAGE_METRICS` | Dưới 85% | | | |
+| Temp | `CDB_TEMP_FREE_SPACE` | Còn trống lúc cao điểm | | | |
+| Undo | `V$UNDOSTAT` | ORA-01555 = 0, no space = 0 | | | |
+| FRA | `V$RECOVERY_FILE_DEST` | Dưới 85% sau khi trừ reclaimable | | | |
+| Archive log | `V$ARCHIVED_LOG` | Khoảng 4 switch mỗi giờ trở xuống | | | |
+| Backup RMAN | `V$RMAN_BACKUP_JOB_DETAILS` | COMPLETED, archivelog trong 24 giờ | | | |
+| Scheduler job | `CDB_SCHEDULER_JOB_RUN_DETAILS` | Không có FAILED | | | |
+| Object invalid | `DBA_OBJECTS` | Không tăng so với hôm qua | | | |
+
+## Kiểm tra kết quả
+
+- Phần A: ghi được giờ startup, trạng thái PDB, số dòng lỗi trong alert log và trạng thái listener.
+- Phần B: tìm đúng SID của session chặn bằng `BLOCKING_SESSION`, kill xong thì S2 chạy tiếp và truy vấn blocking trả về rỗng.
+- Phần C: `SQL_ID` của câu `LAB23_HEAVY` xuất hiện trong top 10 của `V$SQLSTATS`.
+- Phần D: có số liệu tablespace, temp, undo, FRA và ít nhất một dòng archive log theo giờ.
+- Phần E: thấy `LAB23_FAIL_JOB` thất bại với lỗi 20023; `P_TMP` chuyển `INVALID` rồi trở lại `VALID`.
+- Bảng báo cáo sáng đã điền đủ 14 dòng.
+
+## Dọn dẹp
+
+<Aside type="caution">
+Chỉ chạy trong ORCLPDB1 của môi trường lab. Thoát các session S1, S2 trước, nếu không `DROP USER ... CASCADE` sẽ báo `ORA-01940` (user đang kết nối).
+</Aside>
+
+```sql
+-- Cửa sổ S1, S2
+SQL> ROLLBACK;
+SQL> EXIT
+
+-- Cửa sổ MON
+SQL> EXEC DBMS_SCHEDULER.DROP_JOB('LAB23_FAIL_JOB');
+SQL> DROP USER lab23 CASCADE;
+SQL> SELECT COUNT(*) FROM dba_users WHERE username = 'LAB23';
+```
+
+Kết quả mong đợi: lệnh cuối trả về 0. Lịch sử job trong `DBA_SCHEDULER_JOB_RUN_DETAILS` sẽ được tự động xóa theo `LOG_HISTORY` (mặc định 30 ngày); muốn xóa ngay thì dùng `DBMS_SCHEDULER.PURGE_LOG`. Archive log tạo ra ở Phần D không cần xóa tay, RMAN sẽ quản lý theo retention policy.
+
+## Câu hỏi suy ngẫm
+
+- Vì sao session chặn ở bước B7 lại `INACTIVE`? Làm thế nào để phát hiện sớm các transaction bỏ dở như vậy trước khi chúng chặn người khác (gợi ý: `V$TRANSACTION.START_TIME`, `IDLE_TIME` trong profile, `MAX_IDLE_BLOCKER_TIME` của Resource Manager)?
+- `V$SQLSTATS` và `DBA_HIST_SQLSTAT` khác nhau thế nào về phạm vi thời gian? Khi nào bạn buộc phải dùng AWR?
+- Tablespace ở 90% nhưng còn autoextend tới 32 GB và tablespace ở 70% nhưng không autoextend, cái nào nguy hiểm hơn? Truy vấn ở bước D1 xử lý chuyện đó ra sao?
+- Nếu FRA đầy lúc 3 giờ sáng, những triệu chứng nào sẽ xuất hiện trong alert log và ở phía ứng dụng? Bạn sẽ làm gì trong 5 phút đầu tiên?
+- Bạn sẽ tự động hóa checklist này thế nào để mỗi sáng chỉ cần đọc kết quả (script cron gửi mail, Enterprise Manager metric, hay scheduler job ghi vào bảng)?
