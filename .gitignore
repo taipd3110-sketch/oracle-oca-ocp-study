@@ -18,3 +18,5 @@ public/dump/
 raw/
 graphify-out/cache/
 __pycache__/
+test-results/
+playwright-report/

@@ -8,7 +8,8 @@
     "build": "astro build",
     "preview": "astro preview",
     "test": "vitest run",
-    "check:links": "node tests/check-links.mjs dist /"
+    "check:links": "node tests/check-links.mjs dist /",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.3.10",
@@ -21,6 +22,7 @@
     "unist-util-visit": "^5.2.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
   }
