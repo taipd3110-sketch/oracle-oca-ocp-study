@@ -11,7 +11,8 @@ Rules:
 
 ## Project workflow
 
-- Read `docs/decisions.md` first. Agent roles live in `.claude/agents/`, project skills in `.claude/skills/` (oracle-lesson, oracle-lab, question-bank, site-dev, ponytail, graphify).
+- Read `docs/decisions.md` first. Agent roles live in `.claude/agents/`, project skills in `.claude/skills/` (oracle-lesson, oracle-lab, question-bank, site-dev, graphify, ponytail and its ponytail-* companions).
+- Stack: Astro + Starlight static site on GitHub Pages (`.github/workflows/deploy.yml`), Supabase for login, question banks and progress (`supabase/schema.sql`). See the site-dev skill.
 - Task board: `docs/board.md`. Each agent writes its result report to `docs/reports/<agent>.md` (files changed, open issues, handoff notes for the next agent) instead of pasting long text; other agents read those reports rather than re-exploring.
 - Only write inside the paths your task assigns. Do not commit; the coordinator reviews and commits.
-- Never put question-bank content (`public/dump/`, `raw/`) into public pages, docs or git.
+- Never put question-bank content (`public/dump/`, `raw/`) into public pages, docs, git or `dist/`; banks live only in the Supabase `question_banks` table.
