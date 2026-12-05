@@ -32,7 +32,7 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | C-TUN-04 | DBA | Đọc AWR/ASH/ADDM | Xong |
 | C-TUN-05 | DBA | Wait events | Xong |
 | C-GLO-01 | DBA | Thuật ngữ A-M | Xong |
-| C-GLO-02 | DBA | Thuật ngữ N-Z | Chờ |
+| C-GLO-02 | DBA | Thuật ngữ N-Z | Xong |
 
 ## Đợt 2: UI/UX (chờ Tai duyệt)
 | ID | Agent | Task | Trạng thái |
@@ -47,8 +47,8 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | D-02 | Dev | Siết RLS (email_confirmed_at, revoke anon) | Xong |
 | D-03 | Dev | Đồng bộ: bỏ tích/bỏ sao không bị hồi lại; Roadmap/Today đồng bộ khi mở | Xong |
 | D-04 | Dev | Đẩy tiến độ khi rời trang, báo lỗi đồng bộ | Xong |
-| D-05 | Dev | Thi mô phỏng không mất bài khi tải lại trang | Chờ |
-| D-06 | Dev | Đề thi chia theo chủ đề | Chờ |
+| D-05 | Dev | Thi mô phỏng không mất bài khi tải lại trang | Xong |
+| D-06 | Dev | Đề thi chia theo chủ đề | Xong |
 | D-07 | Dev | Score Report: nút ôn câu sai + link bài học chủ đề yếu | Chờ |
 | D-08 | Dev | Hiện giải thích tiếng Việt (note) + nhãn AI / Đã rà soát | Chờ |
 | D-09 | Dev | Tổng kết sau phiên luyện tập | Chờ |
@@ -64,8 +64,9 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 ## Đợt 2: Ngân hàng câu hỏi
 | ID | Agent | Task | Trạng thái |
 | --- | --- | --- | --- |
-| Q-01 | Dev | Sửa parser dính dòng SQL | Chờ |
+| Q-01 | Dev | Sửa parser dính dòng SQL | Xong |
 | Q-02 | Dev | Khôi phục câu bị sót (082 #50, 64, 71; 083 23q #5, 12, 27) | Chờ |
+| Q-04 | Dev | Sửa id câu hỏi bị trùng (082: 10, 083: 7, 061: 1) | Chờ |
 | Q-03 | Dev | Lấy đáp án bộ 72q (docx/pdf đánh dấu bằng định dạng) và 1Z0-060 | Chờ |
 | Q-10..21 | DBA | Giải thích tiếng Việt (AI) cho 082, mỗi chủ đề 1 task | Chờ |
 | Q-30..42 | DBA | Giải thích tiếng Việt (AI) cho 083, mỗi chủ đề 1 task | Chờ |
