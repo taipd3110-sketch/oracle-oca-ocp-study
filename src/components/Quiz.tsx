@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   type Question, isCorrect, buildExam, score, shuffle,
   loadProgress, saveProgress, recordAnswer, toggleStarred, type Progress, emptyProgress,
@@ -47,10 +47,11 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
   const [idx, setIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
-  const [deadline, setDeadline] = useState<number | null>(null);
-  const [now, setNow] = useState(Date.now());
-  const [submitted, setSubmitted] = useState(false);
   const [started, setStarted] = useState(false);
+  /** Inline confirmation before discarding a saved (unsubmitted) mock exam. */
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const discardBtnRef = useRef<HTMLButtonElement>(null);
+  const startBtnRef = useRef<HTMLButtonElement>(null);
   /** Practice-session results: id -> correct, set when the learner presses "Kiểm tra". */
   const [results, setResults] = useState<Record<string, boolean>>({});
   const [showSummary, setShowSummary] = useState(false);
@@ -68,12 +69,6 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     return unsub;
   }, []);
   useEffect(() => {
-    if (!deadline || submitted) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [deadline, submitted]);
-
-  useEffect(() => {
     if (banks[exam]) return;
     loadBank(exam)
       .then((qs: Question[]) => { setBanks(b => ({ ...b, [exam]: qs })); setLoadError(null); })
@@ -89,9 +84,6 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     return Object.entries(c).sort((a, b) => b[1] - a[1]);
   }, [bank]);
 
-  const remaining = deadline ? Math.max(0, Math.round((deadline - now) / 1000)) : 0;
-  useEffect(() => { if (deadline && remaining === 0 && !submitted && started) submit(); }, [remaining]);
-
   function start() {
     let qs = bank;
     if (hideDoubt) qs = qs.filter(q => !q.flags.some(f => DOUBT.has(f)));
@@ -99,21 +91,20 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     if (mode === 'wrong') qs = qs.filter(q => progress.wrong[q.id]);
     if (mode === 'starred') qs = qs.filter(q => progress.starred[q.id]);
     if (mode === 'exam') {
-      clearExamState(); setSavedExam(null); setSimResume(null);
+      // Mock exams run in ExamSim; Quiz only hosts practice / wrong / starred sessions.
+      clearExamState(); setSavedExam(null); setSimResume(null); setConfirmDiscard(false);
       setSimQs(buildExam(qs, EXAMS[exam].questions));
       return;
-    } else {
-      qs = shuffle(qs); setDeadline(null);
     }
-    beginSession(qs);
+    beginSession(shuffle(qs));
   }
 
   function beginSession(qs: Question[]) {
-    setList(qs); setIdx(0); setAnswers({}); setRevealed({}); setResults({}); setShowSummary(false); setSubmitted(false); setStarted(true);
+    setList(qs); setIdx(0); setAnswers({}); setRevealed({}); setResults({}); setShowSummary(false); setStarted(true);
   }
 
   function pick(q: Question, key: string) {
-    if (submitted || revealed[q.id]) return;
+    if (revealed[q.id]) return;
     const cur = answers[q.id] ?? [];
     const next = q.multi ? (cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key]) : [key];
     setAnswers({ ...answers, [q.id]: next });
@@ -135,22 +126,21 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     persist({ ...p, exams: [...p.exams, { exam, date: new Date().toISOString(), pct: s.pct, correct: s.correct, total: s.total }] });
   }
 
-  function submit() {
-    setSubmitted(true);
-    let p = progress;
-    for (const q of list) p = recordAnswer(p, q.id, isCorrect(q, answers[q.id] ?? []));
-    const s = score(list, answers);
-    p = { ...p, exams: [...p.exams, { exam, date: new Date().toISOString(), pct: s.pct, correct: s.correct, total: s.total }] };
-    persist(p);
-  }
-
   function resumeSaved() {
     if (!savedExam) return;
     const qs = rebuildQuestions(savedExam.ids, banks[savedExam.exam] ?? []);
     if (!qs) { discardSaved(); return; }
-    setExam(savedExam.exam as ExamCode); setSimResume(savedExam); setSimQs(qs); setSavedExam(null);
+    setExam(savedExam.exam as ExamCode); setSimResume(savedExam); setSimQs(qs); setSavedExam(null); setConfirmDiscard(false);
   }
-  function discardSaved() { clearExamState(); setSavedExam(null); }
+  function discardSaved() { clearExamState(); setSavedExam(null); setConfirmDiscard(false); }
+  function cancelDiscard() {
+    setConfirmDiscard(false);
+    requestAnimationFrame(() => discardBtnRef.current?.focus());
+  }
+  function confirmDiscardSaved() {
+    discardSaved();
+    requestAnimationFrame(() => startBtnRef.current?.focus());
+  }
 
   function toggleStar(q: Question) {
     persist(toggleStarred(progress, q.id));
@@ -158,7 +148,7 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
 
   if (simQs) {
     return <ExamSim exam={exam} questions={simQs} resume={simResume} onFinish={finishSim} onExit={() => { clearExamState(); setSimQs(null); setSimResume(null); setStarted(false); }}
-      onReviewWrong={qs => { clearExamState(); setSimQs(null); setSimResume(null); setMode('practice'); setDeadline(null); beginSession(qs); }} />;
+      onReviewWrong={qs => { clearExamState(); setSimQs(null); setSimResume(null); setMode('practice'); beginSession(qs); }} />;
   }
 
   if (!bank.length) {
@@ -186,8 +176,22 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
               <button type="button" className="primary" onClick={resumeSaved}>{isExpired(savedExam)
                 ? 'Tiếp tục bài thi đang làm (đã hết giờ, xem kết quả)'
                 : `Tiếp tục bài thi đang làm (còn ${fmt(secondsLeft(savedExam))})`}</button>
-              <button type="button" onClick={discardSaved}>Bỏ bài thi này</button>
+              <button type="button" ref={discardBtnRef} aria-expanded={confirmDiscard} aria-controls="discard-exam-confirm"
+                onClick={() => setConfirmDiscard(true)}>Bỏ bài thi này</button>
             </div>
+            {confirmDiscard && (
+              <div id="discard-exam-confirm" className="confirm" role="alertdialog"
+                aria-labelledby="discard-exam-q" aria-describedby="discard-exam-desc"
+                onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelDiscard(); } }}
+                style={{ marginTop: 'var(--space-3)', padding: 'var(--space-3)', border: '1px solid var(--border)', borderRadius: '0.5rem' }}>
+                <p id="discard-exam-q"><strong>Bỏ bài thi mô phỏng đang làm?</strong></p>
+                <p id="discard-exam-desc" className="hint">Các câu đã trả lời sẽ bị xóa và không khôi phục được. Nhấn Esc để hủy.</p>
+                <div className="btn-row">
+                  <button type="button" className="danger" onClick={confirmDiscardSaved}>Bỏ bài thi</button>
+                  <button type="button" autoFocus onClick={cancelDiscard}>Giữ lại</button>
+                </div>
+              </div>
+            )}
           </div>
         )}
         <label>Mã thi
@@ -218,7 +222,7 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
         )}
         <label className="inline"><input type="checkbox" checked={hideDoubt} onChange={e => setHideDoubt(e.target.checked)} /> Bỏ qua câu có đáp án đáng ngờ</label>
         <div className="btn-row">
-          <button type="button" className="primary" onClick={start}>Bắt đầu</button>
+          <button type="button" ref={startBtnRef} className="primary" onClick={start}>Bắt đầu</button>
         </div>
         <p className="sync" role="status">
           {syncState.state === 'syncing' ? 'Đang đồng bộ…'
@@ -241,31 +245,7 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     return <div className="quiz-card"><p>Không có câu nào cho lựa chọn này.</p><div className="btn-row"><button type="button" onClick={() => setStarted(false)}>Quay lại</button></div></div>;
   }
 
-  if (submitted && mode === 'exam') {
-    const s = score(list, answers);
-    const pass = s.pct >= EXAMS[exam].passPct;
-    return (
-      <div className="quiz-card">
-        <p className={`verdict ${pass ? 'pass' : 'fail'}`}><strong>{pass ? 'Đạt' : 'Chưa đạt'}</strong> <span>{s.pct}% ({s.correct}/{s.total})</span></p>
-        <div className="table-wrap"><table><thead><tr><th>Chủ đề</th><th>Đúng</th><th>%</th></tr></thead><tbody>
-          {Object.entries(s.byTopic).sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total).map(([t, v]) =>
-            <tr key={t}><td>{TOPIC_LABELS[t] ?? t}</td><td>{v.correct}/{v.total}</td><td><span className="meter" aria-hidden="true"><i style={{ width: `${Math.round(v.correct / v.total * 100)}%` }} /></span>{Math.round(v.correct / v.total * 100)}%</td></tr>)}
-        </tbody></table></div>
-        <p className="src">Chủ đề xếp từ yếu nhất. Xem lại từng câu bên dưới hoặc vào chế độ “Câu sai”.</p>
-        <div className="btn-row">
-          <button type="button" className="primary" onClick={() => { setMode('wrong'); setStarted(false); }}>Ôn câu sai</button>
-          <button type="button" onClick={() => setStarted(false)}>Về màn hình chọn</button>
-        </div>
-        <ol className="review">{list.map((q, i) => {
-          const ok = isCorrect(q, answers[q.id] ?? []);
-          return <li key={q.id} className={ok ? 'ok' : 'bad'}><button type="button" className="link" onClick={() => { setSubmitted(false); setRevealed(Object.fromEntries(list.map(x => [x.id, true]))); setIdx(i); setDeadline(null); }}>
-            <span className={`badge ${ok ? 'ok' : 'bad'}`}>{ok ? 'Đúng' : 'Sai'}</span> {q.stem.slice(0, 90)}…</button></li>;
-        })}</ol>
-      </div>
-    );
-  }
-
-  if (showSummary && mode !== 'exam') {
+  if (showSummary) {
     const s = sessionSummary(list, results);
     const wrongQs = s.wrongIdx.map(i => list[i]);
     const jump = (i: number) => { setIdx(i); setShowSummary(false); };
@@ -299,14 +279,13 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
 
   const q = list[idx];
   const picked = answers[q.id] ?? [];
-  const show = revealed[q.id] || submitted;
+  const show = !!revealed[q.id];
   const doubt = q.flags.filter(f => DOUBT.has(f) || f === 'possible-missing-exhibit');
   return (
     <div className="quiz-card">
       <div className="quiz-top">
         <span>Câu <b>{idx + 1}</b>/{list.length} · {TOPIC_LABELS[q.topic] ?? q.topic}</span>
         <div className="progress" aria-hidden="true"><div style={{ width: `${((idx + 1) / list.length) * 100}%` }} /></div>
-        {deadline && !submitted && <span className={`timer ${remaining < 300 ? 'low' : ''}`} aria-live="polite"><span aria-hidden="true">⏱</span> {fmt(remaining)}</span>}
         <button type="button" className="star" aria-pressed={!!progress.starred[q.id]} onClick={() => toggleStar(q)} title="Đánh dấu" aria-label="Gắn sao câu này">
           {progress.starred[q.id] ? '★' : '☆'}</button>
       </div>
@@ -334,21 +313,14 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
       )}
       <div className="nav">
         <button type="button" disabled={idx === 0} onClick={() => setIdx(idx - 1)}><span aria-hidden="true">←</span> Trước</button>
-        {mode !== 'exam' && !show && <button type="button" className="primary" disabled={!picked.length} onClick={() => check(q)}>Kiểm tra</button>}
+        {!show && <button type="button" className="primary" disabled={!picked.length} onClick={() => check(q)}>Kiểm tra</button>}
         {idx < list.length - 1
           ? <button type="button" onClick={() => setIdx(idx + 1)}>Tiếp <span aria-hidden="true">→</span></button>
-          : mode === 'exam' && !submitted
-            ? <button type="button" className="primary" onClick={() => confirm('Nộp bài?') && submit()}>Nộp bài</button>
-            : <button type="button" onClick={() => mode === 'exam' ? setStarted(false) : setShowSummary(true)}>Kết thúc</button>}
+          : <button type="button" onClick={() => setShowSummary(true)}>Kết thúc</button>}
       </div>
-      {mode !== 'exam' && idx < list.length - 1 && (
+      {idx < list.length - 1 && (
         <div className="btn-row session-end">
           <button type="button" onClick={() => setShowSummary(true)}>Kết thúc phiên</button>
-        </div>
-      )}
-      {mode === 'exam' && !submitted && (
-        <div className="grid" aria-label="Bảng câu hỏi">{list.map((x, i) =>
-          <button type="button" key={x.id} className={`cell ${answers[x.id]?.length ? 'done' : ''} ${i === idx ? 'cur' : ''}`} aria-current={i === idx ? 'step' : undefined} onClick={() => setIdx(i)}>{i + 1}</button>)}
         </div>
       )}
     </div>
