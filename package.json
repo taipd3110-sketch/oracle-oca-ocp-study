@@ -7,7 +7,8 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:links": "node tests/check-links.mjs dist /"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.3.10",

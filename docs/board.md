@@ -51,7 +51,7 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | D-06 | Dev | Đề thi chia theo chủ đề | Xong |
 | D-07 | Dev | Score Report: nút ôn câu sai + link bài học chủ đề yếu | Xong |
 | D-08 | Dev | Hiện giải thích tiếng Việt (note) + nhãn AI / Đã rà soát | Xong |
-| D-09 | Dev | Tổng kết sau phiên luyện tập | Chờ |
+| D-09 | Dev | Tổng kết sau phiên luyện tập | Xong |
 | D-10 | Dev | Thông báo rõ khi email chưa được cấp quyền | Xong |
 | D-11 | Dev | Trang nhập: kiểm tra schema + hỏi trước khi ghi đè | Xong |
 | D-12 | Dev | Bỏ nhánh thi cũ trong Quiz, thay confirm() | Chờ |
@@ -60,12 +60,13 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | D-15 | Dev | Test cho mergeProgress, buildExam | Xong |
 | D-17 | Dev | Lần đồng bộ đầu ở trang luyện đề không ghi đè câu vừa trả lời (SYNC-07) | Chờ |
 | D-16 | Dev | Cập nhật skill (bỏ Cloudflare), thêm build_banks.sh | Xong |
+| D-18 | Dev | Thêm favicon.svg (BUG-T02-01) | Chờ |
 
 ## Đợt 2: Ngân hàng câu hỏi
 | ID | Agent | Task | Trạng thái |
 | --- | --- | --- | --- |
 | Q-01 | Dev | Sửa parser dính dòng SQL | Xong |
-| Q-02 | Dev | Khôi phục câu bị sót (082 #50, 64, 71; 083 23q #5, 12, 27) | Chờ |
+| Q-02 | Dev | Khôi phục câu bị sót (082 #50, 64, 71; 083 23q #5, 12, 27) | Xong |
 | Q-04 | Dev | Sửa id câu hỏi bị trùng (082: 10, 083: 7, 061: 1) | Xong |
 | Q-03 | Dev | Lấy đáp án bộ 72q (docx/pdf đánh dấu bằng định dạng) và 1Z0-060 | Chờ |
 | Q-10..21 | DBA | Giải thích tiếng Việt (AI) cho 082, mỗi chủ đề 1 task | Chờ |
@@ -75,7 +76,7 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | ID | Agent | Task | Trạng thái |
 | --- | --- | --- | --- |
 | T-01 | Tester | Test plan | Chờ |
-| T-02 | Tester | Script kiểm tra link nội bộ | Chờ |
+| T-02 | Tester | Script kiểm tra link nội bộ | Xong |
 | T-03 | Tester | E2E: lộ trình, luyện tập, thi mô phỏng | Chờ |
 | T-04 | Tester | Soát 20 câu ngẫu nhiên so với nguồn | Chờ |
 | P-01 | Tai | Chọn cách host + tạo repo trống | Chờ Tai |
