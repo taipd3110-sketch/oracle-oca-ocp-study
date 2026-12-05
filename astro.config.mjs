@@ -43,7 +43,7 @@ export default defineConfig({
       description: 'Lộ trình 30 ngày ôn thi OCA/OCP Oracle 19c, lab và sổ tay DBA',
       defaultLocale: 'root',
       locales: { root: { label: 'Tiếng Việt', lang: 'vi' } },
-      customCss: ['./src/styles/theme.css', './src/styles/practice.css', './src/styles/home.css', './src/styles/lesson.css'],
+      customCss: ['./src/styles/theme.css', './src/styles/practice.css', './src/styles/home.css', './src/styles/lesson.css', './src/styles/course.css'],
       expressiveCode: {
         themes: [oceanCode],
         useStarlightDarkModeSwitch: false,
@@ -64,6 +64,7 @@ export default defineConfig({
         { label: 'Tuning', items: [{ autogenerate: { directory: 'tuning' } }] },
         { label: 'Sổ tay lệnh', items: [{ autogenerate: { directory: 'commands' } }] },
         { label: 'Thuật ngữ', slug: 'glossary' },
+        { label: 'Trang khóa học', items: [{ label: 'OCA (1Z0-082)', slug: 'khoa-hoc/oca' }, { label: 'OCP (1Z0-083)', slug: 'khoa-hoc/ocp' }] },
       ],
     }),
   ],

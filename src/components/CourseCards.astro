@@ -15,8 +15,8 @@ const MOTIF = {
 
 // Per-exam presentation only; exam numbers/titles come from EXAMS.
 const META: Record<ExamCode, { filter: string; thumb: string; motif: keyof typeof MOTIF; short: string; sub: string; tag?: string; link: string }> = {
-  '1z0-082': { filter: '19c', thumb: 't1', motif: 'db', short: 'Quản trị Oracle Database 19c (OCA)', sub: 'Database Administration I', link: '/roadmap/' },
-  '1z0-083': { filter: '19c', thumb: 't2', motif: 'wave', short: 'Backup, Recovery, Multitenant, Tuning (OCP)', sub: 'Database Administration II', tag: 'Học sau OCA', link: '/roadmap/' },
+  '1z0-082': { filter: '19c', thumb: 't1', motif: 'db', short: 'Quản trị Oracle Database 19c (OCA)', sub: 'Database Administration I', link: '/khoa-hoc/oca/' },
+  '1z0-083': { filter: '19c', thumb: 't2', motif: 'wave', short: 'Backup, Recovery, Multitenant, Tuning (OCP)', sub: 'Database Administration II', tag: 'Học sau OCA', link: '/khoa-hoc/ocp/' },
   '1z0-071': { filter: 'sql', thumb: 't3', motif: 'grid', short: 'Oracle Database SQL', sub: 'SQL cho DBA và lập trình', tag: 'Chủ yếu luyện đề', link: '/luyen-thi/' },
   '1z0-062': { filter: '12c', thumb: 't4', motif: 'db', short: 'Cài đặt & quản trị Oracle 12c', sub: 'Installation and Administration', tag: 'Dùng chung bài OCA 19c', link: '/luyen-thi/' },
   '1z0-061': { filter: '12c', thumb: 't5', motif: 'grid', short: 'SQL cơ bản Oracle 12c', sub: 'SQL Fundamentals', tag: 'Chủ yếu luyện đề', link: '/luyen-thi/' },
