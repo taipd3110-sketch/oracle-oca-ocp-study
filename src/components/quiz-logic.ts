@@ -3,6 +3,7 @@ export interface Question {
   id: string; exam: string; stem: string; options: Option[]; answer: string[];
   multi: boolean; explanation: string; flags: string[]; topic: string;
   sources: { source: string; num: number }[]; altAnswers?: { source: string; answer: string[] }[];
+  note?: string; noteBy?: 'ai' | 'human'; reviewed?: boolean;
 }
 
 export function isCorrect(q: Question, picked: string[]): boolean {

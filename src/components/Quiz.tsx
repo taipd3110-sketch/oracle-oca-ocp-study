@@ -6,7 +6,8 @@ import {
 import { EXAMS, TOPIC_LABELS, type ExamCode } from '../data/exams';
 import ExamSim from './ExamSim';
 import { syncProgress, pushProgress, subscribeSyncStatus, type SyncStatus } from './sync';
-import { loadBank } from './banks';
+import { loadBank, BankError } from './banks';
+import { url } from '../lib/base';
 import { type ExamState, loadExamState, clearExamState, secondsLeft, isExpired, rebuildQuestions } from './exam-state';
 
 type Mode = 'practice' | 'exam' | 'wrong' | 'starred';
@@ -30,7 +31,8 @@ function fmt(sec: number) {
 
 export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Props) {
   const [banks, setBanks] = useState<Record<string, Question[]>>({});
-  const [loadError, setLoadError] = useState('');
+  const [loadError, setLoadError] = useState<BankError | null>(null);
+  const [retry, setRetry] = useState(0);
   const [syncState, setSyncState] = useState<SyncStatus>({ state: 'syncing' });
   const [simQs, setSimQs] = useState<Question[] | null>(null);
   const [simResume, setSimResume] = useState<ExamState | null>(null);
@@ -70,9 +72,9 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
   useEffect(() => {
     if (banks[exam]) return;
     loadBank(exam)
-      .then((qs: Question[]) => { setBanks(b => ({ ...b, [exam]: qs })); setLoadError(''); })
-      .catch(e => setLoadError(String(e.message ?? e)));
-  }, [exam]);
+      .then((qs: Question[]) => { setBanks(b => ({ ...b, [exam]: qs })); setLoadError(null); })
+      .catch(e => setLoadError(e instanceof BankError ? e : new BankError('network', String(e?.message ?? e))));
+  }, [exam, retry]);
 
   function persist(p: Progress) { setProgress(p); saveProgress(p); pushProgress(p, 1500); }
 
@@ -145,14 +147,20 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
   }
 
   if (simQs) {
-    return <ExamSim exam={exam} questions={simQs} resume={simResume} onFinish={finishSim} onExit={() => { clearExamState(); setSimQs(null); setSimResume(null); setStarted(false); }} />;
+    return <ExamSim exam={exam} questions={simQs} resume={simResume} onFinish={finishSim} onExit={() => { clearExamState(); setSimQs(null); setSimResume(null); setStarted(false); }}
+      onReviewWrong={qs => { clearExamState(); setSimQs(null); setSimResume(null); setMode('practice'); setDeadline(null); setList(qs); setIdx(0); setAnswers({}); setRevealed({}); setSubmitted(false); setStarted(true); }} />;
   }
 
   if (!bank.length) {
-    return <div className="quiz-card" role="status">{loadError
-      ? <p className="hint">Không tải được ngân hàng câu hỏi ({loadError}). Kiểm tra email đã được cấp quyền và ngân hàng câu hỏi đã được nhập.</p>
-      : <p>Đang tải câu hỏi…</p>}
-      {loadError && <button type="button" onClick={() => setExam(exam === '1z0-082' ? '1z0-083' : '1z0-082')}>Thử mã thi khác</button>}
+    const k = loadError?.kind;
+    return <div className="quiz-card" role="status">
+      {!loadError && <p>Đang tải câu hỏi…</p>}
+      {k === 'not-allowed' && <p className="hint">{loadError!.email ? <>Email <strong>{loadError!.email}</strong></> : 'Email của bạn'} chưa được cấp quyền luyện đề. Liên hệ chủ trang để được thêm vào danh sách.</p>}
+      {k === 'not-imported' && <p className="hint">Mã thi này chưa có câu hỏi. Vào trang <a href={url('/luyen-thi/admin/')}>Nhập ngân hàng câu hỏi</a> để tải lên.</p>}
+      {k === 'network' && <p className="hint">Không tải được ngân hàng câu hỏi ({loadError!.message}). Kiểm tra kết nối mạng rồi thử lại.</p>}
+      {k === 'local-missing' && <p className="hint">{loadError!.message}. Chưa cấu hình Supabase: đặt file JSON ngân hàng câu hỏi vào <code>public/dump/{exam}.json</code> rồi tải lại trang.</p>}
+      {k === 'network' && <button type="button" onClick={() => { setLoadError(null); setRetry(n => n + 1); }}>Thử lại</button>}
+      {loadError && k !== 'not-allowed' && <button type="button" onClick={() => setExam(exam === '1z0-082' ? '1z0-083' : '1z0-082')}>Thử mã thi khác</button>}
     </div>;
   }
 
@@ -277,7 +285,8 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
           <p><b>Đáp án:</b> {q.answer.join(', ') || 'không có'} {isCorrect(q, picked) ? <span className="badge ok">Bạn trả lời đúng</span> : <span className="badge bad">Bạn trả lời sai</span>}</p>
           {doubt.length > 0 && <p className="flag"><span aria-hidden="true">⚠</span> {doubt.map(f => FLAG_LABEL[f] ?? f).join('; ')}
             {q.altAnswers?.length ? ` (nguồn khác: ${q.altAnswers.map(a => a.answer.join(',')).join(' / ')})` : ''}</p>}
-          {q.explanation && <details open><summary>Giải thích / tham khảo</summary><pre className="expl">{q.explanation}</pre></details>}
+          {q.note && <details open><summary>Giải thích (tiếng Việt){q.noteBy === 'ai' && <> <span className="badge badge-ai" title="Giải thích do AI viết, có thể sai" aria-label="Giải thích do AI viết, có thể sai">AI</span></>}{q.reviewed && <> <span className="badge badge-reviewed">Đã rà soát</span></>}</summary><div className="note-vi">{q.note}</div></details>}
+          {q.explanation && <details open><summary>Giải thích / tham khảo từ nguồn</summary><pre className="expl">{q.explanation}</pre></details>}
           <p className="src">Nguồn: {q.sources.map(s => `${s.source} #${s.num}`).join(', ')}</p>
         </div>
       )}

@@ -2,6 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { type Question, isCorrect, score } from './quiz-logic';
 import { EXAMS, TOPIC_LABELS } from '../data/exams';
 import { type ExamState, saveExamState, clearExamState } from './exam-state';
+import { topicLessons } from '../data/topic-lessons';
+import { url } from '../lib/base';
+
+const LESSON_BY_TOPIC = topicLessons();
 
 /** Full-screen exam simulation modelled on a test-centre UI:
  *  timer, question N of M, Mark for Review, review screen, end-exam confirmation,
@@ -13,6 +17,8 @@ interface Props {
   onExit: () => void;
   /** Saved in-progress exam to continue (same questions, original end time). */
   resume?: ExamState | null;
+  /** Leave the simulation and practise the given (wrong/blank) questions (US-39). */
+  onReviewWrong?: (questions: Question[]) => void;
 }
 
 function fmt(sec: number) {
@@ -20,7 +26,7 @@ function fmt(sec: number) {
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-export default function ExamSim({ exam, questions, onFinish, onExit, resume }: Props) {
+export default function ExamSim({ exam, questions, onFinish, onExit, resume, onReviewWrong }: Props) {
   const cfg = EXAMS[exam];
   const [phase, setPhase] = useState<'intro' | 'test' | 'review' | 'confirm' | 'report'>(resume?.phase ?? 'intro');
   const [idx, setIdx] = useState(resume?.idx ?? 0);
@@ -83,6 +89,7 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume }: P
 
   if (phase === 'report' && report) {
     const pass = report.pct >= cfg.passPct;
+    const wrong = questions.filter(x => !isCorrect(x, answers[x.id] ?? []));
     return (
       <div className="sim-page sim-report">
         <h2>Score Report</h2>
@@ -90,10 +97,11 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume }: P
         <h3>Theo chủ đề (yếu nhất trước)</h3>
         <div className="table-wrap"><table><thead><tr><th>Chủ đề</th><th>Đúng</th><th>%</th></tr></thead><tbody>
           {Object.entries(report.byTopic).sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total).map(([t, v]) =>
-            <tr key={t}><td>{TOPIC_LABELS[t] ?? t}</td><td>{v.correct}/{v.total}</td><td><span className="meter" aria-hidden="true"><i style={{ width: `${Math.round(v.correct / v.total * 100)}%` }} /></span>{Math.round(v.correct / v.total * 100)}%</td></tr>)}
+            <tr key={t}><td>{TOPIC_LABELS[t] ?? t}{v.correct / v.total * 100 < cfg.passPct && LESSON_BY_TOPIC[t] && <> · <a href={url(LESSON_BY_TOPIC[t])}>Học lại</a></>}</td><td>{v.correct}/{v.total}</td><td><span className="meter" aria-hidden="true"><i style={{ width: `${Math.round(v.correct / v.total * 100)}%` }} /></span>{Math.round(v.correct / v.total * 100)}%</td></tr>)}
         </tbody></table></div>
         <div className="btn-row">
           <button type="button" aria-expanded={detail} onClick={() => setDetail(!detail)}>{detail ? 'Ẩn' : 'Xem'} chi tiết từng câu</button>
+          {onReviewWrong && wrong.length > 0 && <button type="button" onClick={() => onReviewWrong(wrong)}>Ôn các câu sai của bài này ({wrong.length})</button>}
           <button type="button" className="primary" onClick={exit}>Về màn hình chọn</button>
         </div>
         {detail && <ol className="review">{questions.map(x => {
@@ -102,7 +110,8 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume }: P
             <div className="stem">{x.stem}</div>
             <ul>{x.options.map(o => <li key={o.key} className={x.answer.includes(o.key) ? 'correct' : (answers[x.id] ?? []).includes(o.key) ? 'wrong' : ''}>{o.key}. {o.text}</li>)}</ul>
             <p><span className={`badge ${ok ? 'ok' : 'bad'}`}>{ok ? 'Đúng' : 'Sai'}</span> Bạn chọn: {(answers[x.id] ?? []).join(', ') || '(bỏ trống)'} · Đáp án: {x.answer.join(', ')}</p>
-            {x.explanation && <details><summary>Giải thích</summary><pre className="expl">{x.explanation}</pre></details>}
+            {x.note && <details><summary>Giải thích (tiếng Việt){x.noteBy === 'ai' && <> <span className="badge badge-ai" title="Giải thích do AI viết, có thể sai" aria-label="Giải thích do AI viết, có thể sai">AI</span></>}{x.reviewed && <> <span className="badge badge-reviewed">Đã rà soát</span></>}</summary><div className="note-vi">{x.note}</div></details>}
+            {x.explanation && <details><summary>Giải thích / tham khảo từ nguồn</summary><pre className="expl">{x.explanation}</pre></details>}
           </li>;
         })}</ol>}
       </div>

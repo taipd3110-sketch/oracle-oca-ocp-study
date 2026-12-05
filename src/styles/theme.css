@@ -95,6 +95,8 @@
 .badge.ok { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
 .badge.bad { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
 .badge.warn { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
+.badge-ai { color: var(--sl-color-accent-high); border-color: var(--sl-color-accent); background: var(--sl-color-accent-low); cursor: help; }
+.badge-reviewed { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
 
 .progress { height: 6px; background: var(--border); border-radius: var(--radius-pill); overflow: hidden; }
 .progress > div { height: 100%; background: var(--sl-color-accent); border-radius: inherit; transition: width .3s var(--ease); }
@@ -199,6 +201,7 @@
 .explain > :first-child { margin-top: 0; }
 .explain .flag { color: var(--warn); padding: .5rem .75rem; border-radius: var(--radius-sm); background: var(--warn-bg); }
 .explain summary { cursor: pointer; font-weight: 600; min-height: 32px; }
+.note-vi { white-space: pre-wrap; line-height: 1.6; margin: var(--space-2) 0; }
 .expl { white-space: pre-wrap; font-size: .875rem; line-height: 1.6; max-height: 24rem; overflow: auto; }
 .src, .sync { font-size: .8rem; color: var(--text-muted); }
 .nav { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); margin-top: var(--space-5); }
