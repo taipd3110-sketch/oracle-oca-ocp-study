@@ -2,6 +2,17 @@
 
 Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay; nếu agent bị ngắt, task giữ trạng thái "Đang làm" và được giao lại từ đầu. Trạng thái: Xong · Đang làm · Chờ · Chờ Tai.
 
+## Skill bắt buộc theo vai (điều phối phải ghi vào mỗi brief)
+Mọi subagent đều **query graphify trước** (`graphify query "<câu hỏi>"`, graph ở `graphify-out/`) để chỉ đọc đúng đoạn cần, và viết bàn giao **ngắn gọn kiểu ponytail**. Ngoài ra theo vai:
+| Vai | Skill bắt buộc |
+| --- | --- |
+| DBA-educator | graphify, ponytail, oracle-lesson (bài/lệnh/kiến trúc/tuning) hoặc oracle-lab (lab), question-bank (giải thích câu hỏi) |
+| Dev | graphify, ponytail, site-dev, question-bank (khi đụng ngân hàng câu hỏi) |
+| Tester | graphify, ponytail, site-dev |
+| SA | graphify, ponytail, site-dev, question-bank |
+| BA | graphify, ponytail |
+| UI/UX | graphify, ponytail, ui-ux-pro-max / frontend-design |
+
 ## Đợt 0-1 (đã xong)
 | ID | Agent | Task | Trạng thái |
 | --- | --- | --- | --- |
