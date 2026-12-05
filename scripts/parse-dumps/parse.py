@@ -9,7 +9,6 @@ NOISE = [
     re.compile(r'^\s*\d{1,4}\s*$'),               # page numbers
     re.compile(r'^\s*Latest 2022 Version\s*$'),
     re.compile(r'Want any exam dump', re.I),
-    re.compile(r'^\s*\f'),
     re.compile(r'vceoreteconvert|actualtests\.com|Pass Any Exam', re.I),
     re.compile(r'^\s*[0-9A-F]{32}\s*$'),
     re.compile(r'^\s*Hide Solution|^\s*Section:\s*\(none\)', re.I),
@@ -17,7 +16,7 @@ NOISE = [
     re.compile(r'^\s*Topic \d+, ', re.I),
 ]
 Q_START = re.compile(r'^\s*(?:NO\.|Q|QUESTION\s+|NEW QUESTION\s+)?(\d{1,4})\s*[\.:)]?\s+(?=\S)(.*)$')
-Q_START_STRICT = re.compile(r'^\s*(?:NO\.|Q|QUESTION\s+NO:\s*|QUESTION\s+|NEW QUESTION\s+|Question\s+#)(\d{1,4})\s*(?:Topic\s*\d+)?\s*[\.:)]?\s*(.*)$')
+Q_START_STRICT = re.compile(r'^\s*(?:NO\.|Q\.?|QUESTION\s+NO:\s*|QUESTION\s+|NEW QUESTION\s+|Question\s+#)(\d{1,4})\s*(?:Topic\s*\d+)?\s*[\.:)]?\s*(.*)$')
 OPT = re.compile(r'^\s*(?:-\s+)?\(?([A-H])\s*[\)\.]\)?\.?(?:\s+(.*))?$')
 ANS = re.compile(r'^\s*(?:Correct\s+)?(?:Answers?|Anwer|Ans)\s*[:\.]?\s*([A-H](?:[\s,;&and]*[A-H])*)\s*$', re.I)
 EXPL = re.compile(r'^\s*(Explanation(?:/Reference)?|References?)\s*:?\s*(.*)$', re.I)
@@ -77,7 +76,8 @@ def join_cont(text, cont):
 def clean_lines(text):
     out = []
     for ln in text.replace('\r', '').split('\n'):
-        ln = re.sub('[\ue000-\uf8ff\u2022\u00a0\ufffd\t]', ' ', ln).rstrip()
+        # pdftotext puts a form feed before the first line of each page: keep that line.
+        ln = re.sub('[\ue000-\uf8ff\u2022\u00a0\ufffd\t\f]', ' ', ln).rstrip()
         if any(p.search(ln) for p in NOISE):
             continue
         out += deglue(ln).split('\n')
@@ -89,9 +89,10 @@ def parse(text, strict):
     qs, cur, mode = [], None, None
     for ln in clean_lines(text):
         m = qre.match(ln)
-        if m and (cur is None or mode in ('expl', 'ans') or (mode == 'opt' and not strict and not OPT.match(ln))):
+        # A question with no answer line ends at the next sequential number (strict) or non-option number.
+        if m and (cur is None or mode in ('expl', 'ans') or (mode == 'opt' and (strict or not OPT.match(ln)))):
             num = int(m.group(1))
-            if cur is None or strict or num == cur['num'] + 1 or mode in ('expl', 'ans'):
+            if cur is None or num == cur['num'] + 1 or mode in ('expl', 'ans'):
                 cur = {'num': num, 'stem': [m.group(2)], 'options': [], 'answer': None, 'expl': []}
                 qs.append(cur); mode = 'stem'; continue
         if cur is None:
