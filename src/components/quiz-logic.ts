@@ -20,10 +20,33 @@ export function shuffle<T>(arr: T[], rnd: () => number = Math.random): T[] {
   return a;
 }
 
-/** Build a mock exam: questions with a usable answer, spread across topics in proportion to the bank. */
+/**
+ * Build a mock exam: questions with a usable answer, spread across topics in proportion to the bank.
+ * Seats are allocated by largest-remainder rounding; every topic gets at least 1 when count >= number of topics.
+ */
 export function buildExam(bank: Question[], count: number, rnd: () => number = Math.random): Question[] {
   const usable = bank.filter(q => q.answer.length > 0 && q.options.length >= 2);
-  return shuffle(usable, rnd).slice(0, Math.min(count, usable.length));
+  const n = Math.max(0, Math.min(Math.floor(count), usable.length));
+  if (n === 0) return [];
+  const groups = new Map<string, Question[]>();
+  for (const q of usable) (groups.get(q.topic) ?? groups.set(q.topic, []).get(q.topic)!).push(q);
+  const g = [...groups.values()].map(qs => ({ qs, quota: (n * qs.length) / usable.length, alloc: 0 }));
+  const minOne = n >= g.length;
+  for (const t of g) t.alloc = Math.max(minOne ? 1 : 0, Math.floor(t.quota));
+  let sum = g.reduce((a, t) => a + t.alloc, 0);
+  // Too many seats (only after the min-1 bump): take back from the most over-allocated topics.
+  while (sum > n) {
+    let best: (typeof g)[number] | undefined;
+    for (const t of g) if (t.alloc > 1 && (!best || t.alloc - t.quota > best.alloc - best.quota)) best = t;
+    best!.alloc--; sum--;
+  }
+  // Too few seats: hand out by largest remainder, never exceeding a topic's size.
+  while (sum < n) {
+    let best: (typeof g)[number] | undefined;
+    for (const t of g) if (t.alloc < t.qs.length && (!best || t.quota - t.alloc > best.quota - best.alloc)) best = t;
+    best!.alloc++; sum++;
+  }
+  return shuffle(g.flatMap(t => shuffle(t.qs, rnd).slice(0, t.alloc)), rnd);
 }
 
 export interface Score { correct: number; total: number; pct: number; byTopic: Record<string, { correct: number; total: number }> }

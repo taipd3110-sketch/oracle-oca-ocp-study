@@ -6,6 +6,14 @@ const q = (id: string, answer: string[], topic = 'sql'): Question => ({
   answer, multi: answer.length > 1, explanation: '', flags: [], topic, sources: [],
 });
 
+/** mulberry32: small deterministic PRNG for tests. */
+const seeded = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
 describe('quiz logic', () => {
   it('grades single and multi answers, order-insensitive', () => {
     expect(isCorrect(q('1', ['B']), ['B'])).toBe(true);
@@ -27,6 +35,40 @@ describe('quiz logic', () => {
     const e = buildExam(bank, 10);
     expect(e.length).toBe(2);
     expect(e.every(x => x.answer.length)).toBe(true);
+  });
+  it('spreads exams across topics in proportion to the bank (±1)', () => {
+    const sizes: Record<string, number> = { sql: 50, undo: 33, rman: 17 };
+    const bank = Object.entries(sizes).flatMap(([t, n]) => Array.from({ length: n }, (_, i) => q(`${t}${i}`, ['A'], t)));
+    for (const count of [7, 40, 61, 100]) {
+      const e = buildExam(bank, count, seeded(count));
+      expect(e.length).toBe(count);
+      expect(new Set(e.map(x => x.id)).size).toBe(count);
+      for (const [t, n] of Object.entries(sizes)) {
+        const got = e.filter(x => x.topic === t).length;
+        expect(Math.abs(got - (count * n) / 100)).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+  it('gives every topic at least one question when count >= number of topics', () => {
+    const bank = [...Array.from({ length: 97 }, (_, i) => q(`s${i}`, ['A'], 'sql')), q('u1', ['A'], 'undo'), q('u2', ['B'], 'undo'), q('r1', ['C'], 'rman')];
+    const e = buildExam(bank, 3, seeded(1));
+    expect(e.length).toBe(3);
+    expect(new Set(e.map(x => x.topic))).toEqual(new Set(['sql', 'undo', 'rman']));
+  });
+  it('totals min(count, usable) and never includes unanswerable questions', () => {
+    const bad: Question = { ...q('x1', ['A'], 'undo'), options: [{ key: 'A', text: 'A' }] };
+    const bank = [q('1', ['A']), q('2', [], 'undo'), q('3', ['B'], 'undo'), bad, q('4', ['C'], 'rman'), q('5', [], 'rman')];
+    for (const count of [0, 1, 2, 3, 10]) {
+      const e = buildExam(bank, count, seeded(count));
+      expect(e.length).toBe(Math.min(count, 3));
+      expect(e.every(x => x.answer.length > 0 && x.options.length >= 2)).toBe(true);
+    }
+  });
+  it('is deterministic with a seeded rnd', () => {
+    const bank = Array.from({ length: 60 }, (_, i) => q(String(i), ['A'], ['sql', 'undo', 'rman'][i % 3]));
+    const ids = (s: number) => buildExam(bank, 20, seeded(s)).map(x => x.id);
+    expect(ids(42)).toEqual(ids(42));
+    expect(ids(42)).not.toEqual(ids(7));
   });
   it('clears a wrong mark once answered right', () => {
     let p = recordAnswer(emptyProgress(), 'x', false);
