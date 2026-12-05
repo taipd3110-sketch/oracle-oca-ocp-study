@@ -1,0 +1,222 @@
+---
+title: "Ngày 6 · Cấu trúc lưu trữ"
+description: Nắm quan hệ tablespace, datafile, segment, extent, block; tạo và quản lý tablespace, dùng Oracle Managed Files và di chuyển datafile online.
+sidebar:
+  order: 6
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Mô tả cấu trúc block, extent, segment và cách Oracle quản lý không gian trống.
+- Tạo, sửa, đổi trạng thái, xóa tablespace; phân biệt smallfile và bigfile.
+- Phân biệt locally managed với dictionary managed, ASSM với MSSM.
+- Cấu hình và dùng Oracle Managed Files (OMF).
+- Thay đổi kích thước, di chuyển, đổi tên datafile.
+
+## Khái niệm chính
+
+### Data block
+
+**Data block** là đơn vị I/O nhỏ nhất của Oracle. Kích thước chuẩn do `DB_BLOCK_SIZE` quyết định khi tạo database (mặc định 8 KB) và **không đổi được** sau đó. Có thể tạo tablespace với block size khác (2, 4, 16, 32 KB) nếu đã cấu hình cache tương ứng `DB_nK_CACHE_SIZE`.
+
+```text title="Cấu trúc một data block"
++-------------------------------+
+| Block header (địa chỉ, loại,  |
+|   ITL - transaction slots)    |
+| Table directory               |
+| Row directory                 |
++-------------------------------+
+| Free space                    |
++-------------------------------+
+| Row data (lấp từ dưới lên)    |
++-------------------------------+
+```
+
+- **PCTFREE** (mặc định 10): phần trăm block để dành cho việc UPDATE làm hàng dài ra. Khi free space còn dưới PCTFREE, block không nhận INSERT mới.
+- **PCTUSED**: chỉ dùng với MSSM, ngưỡng để block được nhận INSERT trở lại.
+- **Row migration**: UPDATE làm hàng không còn vừa block, Oracle chuyển cả hàng sang block khác, để lại con trỏ ở vị trí cũ (rowid không đổi). **Row chaining**: hàng quá lớn để nằm trong một block nên bị chia ra nhiều block. Cả hai làm tăng I/O.
+
+### Extent và segment
+
+- **Extent** là tập block liên tiếp trong một datafile, được cấp cho một segment.
+- **Segment** là tập extent của một đối tượng chiếm chỗ: table, index, partition, LOB, undo, temporary, cluster.
+
+View, synonym, sequence, procedure **không** có segment, chỉ có định nghĩa trong dictionary.
+
+### Quản lý extent: locally managed
+
+| | Locally managed (LMT) | Dictionary managed (DMT) |
+|---|---|---|
+| Theo dõi extent trống | Bitmap trong header datafile | Bảng dictionary (UET$, FET$) |
+| Hiệu năng | Tốt, ít tranh chấp | Kém, lỗi thời |
+| Trạng thái trong 19c | Mặc định và được khuyến nghị | Nếu SYSTEM là LMT thì không tạo được DMT |
+
+Cách cấp extent trong LMT:
+
+- **AUTOALLOCATE** (mặc định): Oracle tự chọn kích thước extent, bắt đầu 64 KB rồi tăng dần (1 MB, 8 MB, 64 MB).
+- **UNIFORM SIZE n**: mọi extent cùng kích thước (mặc định 1 MB). Temporary tablespace luôn dùng uniform.
+
+### Quản lý không gian trong segment: ASSM
+
+- **ASSM** (Automatic Segment Space Management, `SEGMENT SPACE MANAGEMENT AUTO`, mặc định): dùng bitmap ghi mức đầy của từng block; không cần PCTUSED, FREELISTS.
+- **MSSM** (Manual): dùng free list và PCTUSED. Một số tính năng (shrink segment, một số loại LOB SecureFiles) đòi ASSM.
+
+### Tablespace
+
+**Tablespace** là đơn vị lưu trữ logic, gồm một hoặc nhiều datafile (hoặc tempfile).
+
+| Tablespace | Vai trò |
+|---|---|
+| **SYSTEM** | Data dictionary, không offline được, không đổi tên được |
+| **SYSAUX** | Thành phần phụ: AWR, EM, Scheduler, Text…; có thể offline nhưng một số tính năng ngừng |
+| **UNDOTBS1** | Undo (Ngày 8) |
+| **TEMP** | Dùng cho sort, hash, temporary table; dùng tempfile |
+| **USERS** | Thường là default permanent tablespace cho user |
+
+```sql title="Tạo và quản lý tablespace"
+CREATE TABLESPACE app_data
+  DATAFILE '/u01/oradata/ORCL/orclpdb/app_data01.dbf' SIZE 500M
+  AUTOEXTEND ON NEXT 100M MAXSIZE 10G
+  EXTENT MANAGEMENT LOCAL AUTOALLOCATE
+  SEGMENT SPACE MANAGEMENT AUTO;
+
+ALTER TABLESPACE app_data ADD DATAFILE '/u01/oradata/ORCL/orclpdb/app_data02.dbf' SIZE 500M;
+
+CREATE BIGFILE TABLESPACE big_data DATAFILE '/u01/oradata/ORCL/orclpdb/big01.dbf' SIZE 10G;
+
+CREATE TEMPORARY TABLESPACE temp2 TEMPFILE '/u01/oradata/ORCL/orclpdb/temp2_01.dbf' SIZE 1G;
+
+ALTER TABLESPACE app_data READ ONLY;
+ALTER TABLESPACE app_data READ WRITE;
+ALTER TABLESPACE app_data OFFLINE NORMAL;   -- NORMAL | TEMPORARY | IMMEDIATE
+ALTER TABLESPACE app_data ONLINE;
+ALTER TABLESPACE app_data RENAME TO app_data_old;
+DROP TABLESPACE app_data_old INCLUDING CONTENTS AND DATAFILES;
+```
+
+- **READ ONLY**: không ghi dữ liệu, nhưng vẫn **DROP** được đối tượng trong đó (drop chỉ sửa dictionary). Chỉ cần backup một lần sau khi chuyển read only.
+- **OFFLINE NORMAL**: checkpoint các datafile rồi offline, không cần recovery khi online lại. **TEMPORARY**: checkpoint các file còn online. **IMMEDIATE**: không checkpoint, phải media recovery khi online; chỉ dùng được ở ARCHIVELOG mode.
+- SYSTEM, undo tablespace đang dùng và default temporary tablespace không offline được.
+- `DROP TABLESPACE` không có `INCLUDING CONTENTS` sẽ lỗi nếu tablespace còn đối tượng. Không có `AND DATAFILES` thì file OS vẫn còn (trừ khi là OMF).
+
+### Smallfile và bigfile
+
+| | Smallfile (mặc định) | Bigfile |
+|---|---|---|
+| Số datafile | Tối đa 1022 | Đúng 1 |
+| Kích thước tối đa 1 file | Khoảng 4 triệu block (32 GB với block 8 KB) | Khoảng 4 tỷ block (32 TB với block 8 KB) |
+| Thao tác | `ADD DATAFILE` | `ALTER TABLESPACE ... RESIZE` trực tiếp trên tablespace |
+
+Kiểu mặc định khi tạo tablespace mới đặt bằng `ALTER DATABASE SET DEFAULT BIGFILE TABLESPACE;`.
+
+### Oracle Managed Files (OMF)
+
+Với OMF, Oracle tự đặt tên, tạo và xóa file. Chỉ cần đặt thư mục:
+
+| Tham số | Dùng cho |
+|---|---|
+| `DB_CREATE_FILE_DEST` | Datafile, tempfile; cả control file và redo log nếu không đặt tham số dưới |
+| `DB_CREATE_ONLINE_LOG_DEST_n` (n = 1..5) | Online redo log và control file (multiplex) |
+| `DB_RECOVERY_FILE_DEST` | Fast Recovery Area: archived log, backup, flashback log |
+
+```sql title="Dùng OMF"
+ALTER SYSTEM SET db_create_file_dest = '/u01/oradata' SCOPE=BOTH;
+CREATE TABLESPACE app_idx;                        -- datafile 100 MB, autoextend tới không giới hạn
+ALTER TABLESPACE app_idx ADD DATAFILE SIZE 2G;
+DROP TABLESPACE app_idx INCLUDING CONTENTS;       -- file OMF bị xóa khỏi đĩa
+```
+
+File OMF có tên kiểu `o1_mf_app_idx_<chuỗi>_.dbf`, nằm trong `<DB_CREATE_FILE_DEST>/<DB_UNIQUE_NAME>/<GUID của PDB>/datafile/`. OMF có thể kết hợp với ASM (đặt `DB_CREATE_FILE_DEST = '+DATA'`).
+
+### Datafile: resize, move, rename
+
+```sql title="Thao tác với datafile"
+ALTER DATABASE DATAFILE '/u01/oradata/ORCL/orclpdb/app_data01.dbf' RESIZE 2G;
+ALTER DATABASE DATAFILE '/u01/oradata/ORCL/orclpdb/app_data01.dbf' AUTOEXTEND ON NEXT 50M MAXSIZE UNLIMITED;
+
+-- Di chuyển online (từ 12c), người dùng vẫn làm việc bình thường
+ALTER DATABASE MOVE DATAFILE '/u01/oradata/ORCL/orclpdb/app_data01.dbf'
+  TO '/u02/oradata/ORCL/orclpdb/app_data01.dbf';
+```
+
+Thu nhỏ (`RESIZE` nhỏ hơn) chỉ thành công nếu không có extent nằm ở phần bị cắt. Trước 12c phải offline datafile, copy bằng lệnh OS, `ALTER DATABASE RENAME FILE` rồi online (cách này vẫn dùng được).
+
+<Aside type="note">
+ASM (Automatic Storage Management) là volume manager và file system của Oracle, quản lý disk group, tự striping và mirroring. 1Z0-082 chỉ hỏi ở mức khái niệm; chi tiết ở Ngày 26.
+</Aside>
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Danh sách tablespace, thuộc tính | `DBA_TABLESPACES` (`EXTENT_MANAGEMENT`, `SEGMENT_SPACE_MANAGEMENT`, `BIGFILE`, `STATUS`) |
+| Datafile của tablespace | `DBA_DATA_FILES`, `V$DATAFILE` |
+| Tempfile | `DBA_TEMP_FILES`, `V$TEMPFILE` |
+| Dung lượng đã dùng | `DBA_TABLESPACE_USAGE_METRICS` (đơn vị block), `DBA_FREE_SPACE` |
+| Segment và extent | `DBA_SEGMENTS`, `DBA_EXTENTS` |
+| Default tablespace của database | `DATABASE_PROPERTIES` (`DEFAULT_PERMANENT_TABLESPACE`, `DEFAULT_TEMP_TABLESPACE`) |
+
+```sql title="Dung lượng tablespace"
+SQL> SELECT df.tablespace_name,
+  2         ROUND(SUM(df.bytes)/1024/1024)                                   AS size_mb,
+  3         ROUND(NVL(fs.free,0)/1024/1024)                                  AS free_mb
+  4  FROM dba_data_files df
+  5  LEFT JOIN (SELECT tablespace_name, SUM(bytes) free FROM dba_free_space GROUP BY tablespace_name) fs
+  6         ON fs.tablespace_name = df.tablespace_name
+  7  GROUP BY df.tablespace_name, fs.free ORDER BY 1;
+
+TABLESPACE_NAME   SIZE_MB  FREE_MB
+--------------- --------- --------
+APP_DATA             1000      812
+SYSAUX                550       31
+SYSTEM                290        4
+UNDOTBS1              100       62
+USERS                   5        4
+```
+
+## Điểm hay ra thi
+
+- Block size chuẩn chọn khi tạo database, không đổi được; tablespace block size khác cần `DB_nK_CACHE_SIZE`.
+- Một datafile thuộc đúng một tablespace; extent nằm trọn trong một datafile.
+- ASSM là mặc định; shrink segment cần ASSM.
+- Không offline được SYSTEM, undo đang dùng, default temporary tablespace. `OFFLINE IMMEDIATE` cần ARCHIVELOG và phải recovery khi online.
+- Read only tablespace vẫn drop được bảng bên trong.
+- Bigfile tablespace chỉ có một datafile; resize thẳng ở mức tablespace.
+- OMF: tạo datafile mặc định 100 MB, autoextend không giới hạn; drop tablespace thì file OMF tự xóa.
+- `ALTER DATABASE MOVE DATAFILE` chạy online từ 12c.
+- Temporary tablespace dùng tempfile, không ghi redo cho dữ liệu, không cần backup.
+
+## Khác biệt 12c → 19c
+
+- 12c: di chuyển datafile online (`MOVE DATAFILE`).
+- 12c multitenant: đường dẫn OMF có thêm thư mục GUID của PDB.
+- 19c không thay đổi cơ bản cấu trúc lưu trữ so với 12c.
+
+## Tự kiểm tra
+
+1. Một bảng chỉ còn 2 hàng sau khi DELETE hàng triệu hàng. Segment của bảng có tự nhỏ lại không?
+2. Bạn có tablespace smallfile block 8 KB với 3 datafile 32 GB đã đầy. Có những cách nào để tăng dung lượng?
+3. Phân biệt `OFFLINE NORMAL` và `OFFLINE IMMEDIATE` khi đưa tablespace về ONLINE.
+4. Đặt `DB_CREATE_FILE_DEST`, chạy `CREATE TABLESPACE t1;`. File được tạo với kích thước và thuộc tính autoextend thế nào?
+5. Vì sao bảng có thể bị drop khỏi tablespace READ ONLY?
+
+<details>
+<summary>Đáp án</summary>
+
+1. Không. Các extent vẫn thuộc segment, high water mark không hạ. Cần shrink, move hoặc truncate (Ngày 7).
+2. Thêm datafile (`ADD DATAFILE`); dùng tablespace khác/bigfile cho dữ liệu mới. Không thể resize vì mỗi file đã chạm mức tối đa của smallfile.
+3. NORMAL đã checkpoint nên online lại ngay. IMMEDIATE không checkpoint nên phải media recovery datafile trước khi online.
+4. Một datafile OMF 100 MB, autoextend bật, không giới hạn kích thước tối đa.
+5. Drop chỉ thay đổi dictionary (trong SYSTEM) và đánh dấu không gian, không cần ghi vào datafile của tablespace read only.
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-07-storage/](/labs/lab-07-storage/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=storage-space](/luyen-thi/?exam=1z0-082&topic=storage-space)
+- Database Concepts 19c, "Logical Storage Structures", "Physical Storage Structures": [docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/](https://docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/)
+- Administrator's Guide 19c, "Managing Tablespaces", "Using Oracle Managed Files": [docs.oracle.com/en/database/oracle/oracle-database/19/admin/](https://docs.oracle.com/en/database/oracle/oracle-database/19/admin/)

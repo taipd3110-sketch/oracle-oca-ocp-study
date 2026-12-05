@@ -1,0 +1,191 @@
+---
+title: "Ngày 9 · Concurrency và lock"
+description: Hiểu cơ chế lock của Oracle (TX, TM, DDL lock, enqueue), các mode khóa bảng, deadlock và cách tìm, xử lý blocking session.
+sidebar:
+  order: 9
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Giải thích nguyên tắc concurrency của Oracle: khóa mức hàng, người đọc không chặn người ghi.
+- Phân biệt TX lock, TM lock, DDL lock và các mode khóa bảng.
+- Dùng `SELECT ... FOR UPDATE`, `LOCK TABLE` với `NOWAIT`, `WAIT n`, `SKIP LOCKED`.
+- Tìm blocking session bằng các view động và xử lý an toàn.
+- Mô tả cách Oracle phát hiện và xử lý deadlock.
+
+## Khái niệm chính
+
+### Nguyên tắc concurrency của Oracle
+
+**Lock** là cơ chế ngăn các transaction thay đổi cùng dữ liệu theo cách gây sai lệch. Đặc điểm của Oracle:
+
+- Khóa ở mức **hàng** khi sửa dữ liệu; không có khóa mức block hay page.
+- **Không có lock escalation**: dù khóa hàng triệu hàng, Oracle không nâng thành khóa bảng.
+- Truy vấn thường (`SELECT`) **không lấy khóa hàng**; nhờ undo, người đọc không chặn người ghi và ngược lại. Chỉ người ghi chặn người ghi trên **cùng một hàng**.
+- Khóa được giữ tới khi transaction kết thúc (COMMIT hoặc ROLLBACK). Rollback về savepoint nhả các khóa lấy sau savepoint đó.
+- Thông tin khóa hàng được lưu ngay trong data block (ITL và byte khóa trong row header), không có bảng quản lý khóa riêng trong bộ nhớ.
+
+### Các loại lock
+
+| Loại | Tên enqueue | Lấy khi nào |
+|---|---|---|
+| **Row lock** (transaction lock) | **TX** | Mỗi transaction có DML lấy một TX lock mode exclusive; các hàng bị sửa trỏ tới transaction này |
+| **Table lock** (DML lock) | **TM** | DML lấy TM trên bảng để ngăn DDL làm thay đổi cấu trúc trong lúc đang sửa |
+| **DDL lock** (dictionary lock) | | Bảo vệ định nghĩa đối tượng khi đang chạy DDL hoặc biên dịch |
+| Latch, mutex | | Bảo vệ cấu trúc bộ nhớ trong SGA, giữ rất ngắn, không phải lock |
+
+### Mode khóa bảng (TM)
+
+| Mode (số trong V$LOCK) | Tên | Lấy bởi | Chặn |
+|---|---|---|---|
+| 2 | **RS / SS** (row share) | `LOCK TABLE ... IN ROW SHARE MODE` | Chỉ chặn X |
+| 3 | **RX / SX** (row exclusive) | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `SELECT ... FOR UPDATE` (từ 11g) | S, SRX, X |
+| 4 | **S** (share) | `LOCK TABLE ... IN SHARE MODE` | RX, SRX, X |
+| 5 | **SRX / SSX** (share row exclusive) | `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` | RX, S, SRX, X |
+| 6 | **X** (exclusive) | `LOCK TABLE ... IN EXCLUSIVE MODE`, phần lớn DDL | Mọi mode khác |
+
+Hai session cùng cầm RX trên một bảng hoàn toàn bình thường; chúng chỉ đụng nhau khi sửa cùng hàng (xung đột TX).
+
+```sql title="Khóa tường minh"
+-- Khóa hàng để sửa sau; chờ tối đa 5 giây
+SELECT * FROM accounts WHERE acc_id = 100 FOR UPDATE WAIT 5;
+
+-- Không chờ, lỗi ngay nếu bị khóa (ORA-00054)
+SELECT * FROM accounts WHERE acc_id = 100 FOR UPDATE NOWAIT;
+
+-- Bỏ qua hàng đang bị khóa (hàng đợi công việc)
+SELECT * FROM jobs_queue WHERE status = 'NEW' FOR UPDATE SKIP LOCKED;
+
+LOCK TABLE accounts IN EXCLUSIVE MODE NOWAIT;
+```
+
+<Aside type="tip">
+Khóa tường minh bằng `LOCK TABLE` hiếm khi cần trong ứng dụng OLTP. Ưu tiên để Oracle tự khóa mức hàng; chỉ khóa bảng khi thật sự cần một ảnh chụp không đổi của cả bảng.
+</Aside>
+
+### DDL và DDL_LOCK_TIMEOUT
+
+DDL cần khóa exclusive trên đối tượng. Nếu có transaction đang giữ khóa DML, DDL mặc định lỗi ngay: **ORA-00054: resource busy and acquire with NOWAIT specified or timeout expired**. Tham số `DDL_LOCK_TIMEOUT` (giây, mặc định 0, tối đa 1.000.000) cho DDL chờ khóa thay vì lỗi ngay.
+
+```sql
+ALTER SESSION SET ddl_lock_timeout = 30;
+ALTER TABLE accounts ADD (note VARCHAR2(100));
+```
+
+Lưu ý: DDL tự COMMIT transaction đang mở của chính session trước khi chạy.
+
+### Cơ chế enqueue
+
+Khi một session yêu cầu khóa đang bị người khác giữ ở mode không tương thích, nó được đưa vào **hàng đợi enqueue** (FIFO) và chờ với wait event như `enq: TX - row lock contention` hoặc `enq: TM - contention`. Khi người giữ commit/rollback, người đứng đầu hàng đợi nhận khóa. Không có "timeout" mặc định cho DML: session chờ mãi tới khi được hoặc bị hủy.
+
+### Nguyên nhân tranh chấp thường gặp
+
+- **Thay đổi không commit**: người dùng sửa dữ liệu rồi đi ăn trưa.
+- **Transaction quá dài**: batch cập nhật hàng triệu hàng trong một transaction.
+- **Mức khóa cao không cần thiết**: dùng `LOCK TABLE ... EXCLUSIVE` hoặc `FOR UPDATE` trên quá nhiều hàng.
+- **Foreign key không có index**: khi UPDATE khóa chính hoặc DELETE ở bảng cha, Oracle phải khóa bảng con (TM mode S trong thời gian câu lệnh) nếu cột foreign key trên bảng con không có index, gây chặn diện rộng. Cách sửa: tạo index trên cột foreign key.
+
+### Deadlock
+
+**Deadlock** xảy ra khi hai (hoặc nhiều) session chờ nhau theo vòng tròn: A giữ hàng 1 chờ hàng 2, B giữ hàng 2 chờ hàng 1.
+
+```text title="Ví dụ deadlock"
+Thời điểm  Session A                         Session B
+t1         UPDATE emp SET .. WHERE id=1;
+t2                                           UPDATE emp SET .. WHERE id=2;
+t3         UPDATE emp SET .. WHERE id=2;     (A chờ B)
+t4                                           UPDATE emp SET .. WHERE id=1;  (B chờ A)
+t5         ORA-00060: deadlock detected (Oracle chọn một session)
+```
+
+Oracle **tự phát hiện** deadlock (sau vài giây) và xử lý bằng cách **rollback câu lệnh** (statement-level rollback) đã phát hiện deadlock ở một session, trả lỗi ORA-00060. Transaction của session đó **không** bị rollback toàn bộ; các thay đổi trước đó vẫn giữ và khóa vẫn còn, ứng dụng phải tự COMMIT hoặc ROLLBACK. Oracle ghi một trace file và một dòng trong alert log. DBA không cần can thiệp; nguyên nhân thường do ứng dụng cập nhật các hàng theo thứ tự khác nhau.
+
+### Xử lý blocking session
+
+Thứ tự ưu tiên:
+
+1. Tìm session chặn (blocker) và câu lệnh liên quan.
+2. Liên hệ người dùng/ứng dụng để COMMIT hoặc ROLLBACK.
+3. Nếu không được, hủy session: `ALTER SYSTEM KILL SESSION 'sid,serial#' IMMEDIATE;`. Transaction bị rollback, khóa được nhả khi rollback xong (PMON dọn dẹp).
+
+```sql title="Hủy session"
+ALTER SYSTEM KILL SESSION '135,40213' IMMEDIATE;
+-- Ngắt sau khi transaction hiện tại kết thúc
+ALTER SYSTEM DISCONNECT SESSION '135,40213' POST_TRANSACTION;
+-- 18c+: chỉ hủy câu SQL đang chạy, giữ session
+ALTER SYSTEM CANCEL SQL '135,40213';
+```
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Session đang bị chặn và ai chặn | `V$SESSION` (`BLOCKING_SESSION`, `FINAL_BLOCKING_SESSION`, `EVENT`, `SECONDS_IN_WAIT`) |
+| Khóa đang giữ/đang chờ | `V$LOCK` (`TYPE`, `LMODE`, `REQUEST`, `BLOCK`) |
+| Đối tượng bị khóa | `V$LOCKED_OBJECT` nối `DBA_OBJECTS` |
+| Khóa DML/DDL | `DBA_DML_LOCKS`, `DBA_DDL_LOCKS` |
+| Blocker/waiter dạng đơn giản | `DBA_BLOCKERS`, `DBA_WAITERS` (tạo bởi script `catblock.sql`) |
+| Transaction đang mở | `V$TRANSACTION` |
+
+```sql title="Tìm blocking session"
+SQL> SELECT sid, serial#, username, blocking_session, event, seconds_in_wait, sql_id
+  2  FROM v$session WHERE blocking_session IS NOT NULL;
+
+ SID SERIAL# USERNAME BLOCKING_SESSION EVENT                          SECONDS_IN_WAIT SQL_ID
+---- ------- -------- ---------------- ------------------------------ --------------- -------------
+ 142   51877 APP2                  135 enq: TX - row lock contention              318 7b2twsn8vgfsc
+
+SQL> SELECT s.sid, s.serial#, s.username, s.status, s.machine, s.prev_sql_id
+  2  FROM v$session s WHERE s.sid = 135;
+
+SQL> SELECT o.owner, o.object_name, l.session_id, l.locked_mode
+  2  FROM v$locked_object l JOIN dba_objects o ON o.object_id = l.object_id;
+```
+
+Session chặn thường ở trạng thái **INACTIVE** (đã chạy xong UPDATE và đang nhàn rỗi chưa commit), nên `SQL_ID` của nó thường rỗng; xem `PREV_SQL_ID`.
+
+## Điểm hay ra thi
+
+- Oracle khóa mức hàng, không có lock escalation; SELECT thường không khóa.
+- DML lấy TX (mode X) cho transaction và TM mode RX (row exclusive) trên bảng.
+- `SELECT ... FOR UPDATE` khóa các hàng được chọn; `NOWAIT` lỗi ngay, `WAIT n` chờ n giây, `SKIP LOCKED` bỏ qua hàng bị khóa.
+- Deadlock: Oracle tự phát hiện, rollback **câu lệnh** của một session (ORA-00060), không rollback cả transaction, ghi trace file.
+- DDL gặp khóa DML: mặc định lỗi ORA-00054 ngay; `DDL_LOCK_TIMEOUT` cho phép chờ.
+- Foreign key không index có thể gây khóa bảng con khi sửa/xóa bảng cha.
+- Kill session: transaction bị rollback, khóa nhả sau khi rollback xong.
+- Khóa được nhả khi COMMIT, ROLLBACK, hoặc ROLLBACK TO SAVEPOINT (với khóa lấy sau savepoint).
+- Wait event của tranh chấp hàng: `enq: TX - row lock contention`.
+
+## Khác biệt 12c → 19c
+
+- 18c: `ALTER SYSTEM CANCEL SQL` hủy câu lệnh đang chạy mà không hủy cả session.
+- Cơ chế lock không thay đổi đáng kể giữa 12c và 19c.
+
+## Tự kiểm tra
+
+1. Session A update hàng id=10 chưa commit. Session B chạy `SELECT * FROM t WHERE id=10`. B thấy gì và có bị chờ không?
+2. Session A update hàng id=10 chưa commit. Session B chạy `ALTER TABLE t ADD (c NUMBER)`. Kết quả mặc định là gì? Làm sao để B chờ 60 giây?
+3. Sau ORA-00060, ứng dụng nên làm gì với transaction của mình?
+4. Bảng ORDERS (con) có foreign key tới CUSTOMERS (cha) nhưng không có index. Mô tả hiện tượng có thể xảy ra khi xóa một khách hàng trong lúc nhiều session đang insert vào ORDERS.
+5. Bạn tìm thấy session chặn có `STATUS = INACTIVE` từ 2 giờ. Các bước xử lý?
+
+<details>
+<summary>Đáp án</summary>
+
+1. B thấy giá trị đã commit trước đó (dựng từ undo), không bị chờ.
+2. Lỗi ORA-00054 ngay. Đặt `ALTER SESSION SET ddl_lock_timeout = 60;` trước khi chạy DDL.
+3. Câu lệnh gây lỗi đã bị rollback; transaction vẫn mở. Ứng dụng nên ROLLBACK (hoặc xử lý rồi COMMIT) và thử lại, đồng thời sửa logic để cập nhật theo thứ tự nhất quán.
+4. DELETE ở bảng cha phải khóa bảng ORDERS (mode share) khi không có index trên cột foreign key; DML khác trên ORDERS bị chặn, hoặc DELETE phải chờ các transaction đang insert. Tạo index trên cột foreign key để tránh.
+5. Xác định user/máy/ứng dụng, liên hệ để commit/rollback; nếu không được và được phép, `ALTER SYSTEM KILL SESSION 'sid,serial#' IMMEDIATE`, chờ rollback hoàn tất, kiểm tra session bị chặn đã chạy tiếp.
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-10-lock/](/labs/lab-10-lock/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=locks-concurrency](/luyen-thi/?exam=1z0-082&topic=locks-concurrency)
+- Database Concepts 19c, "Data Concurrency and Consistency" (Overview of the Oracle Database Locking Mechanism): [docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/](https://docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/)
+- SQL Language Reference 19c, `LOCK TABLE`, `SELECT ... for_update_clause`: [docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/)

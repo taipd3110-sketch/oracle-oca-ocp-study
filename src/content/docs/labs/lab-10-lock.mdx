@@ -1,0 +1,191 @@
+---
+title: "Lab 10 · Lock và blocking session"
+description: Tái hiện tình huống "database bị treo" do row lock, tìm session chặn bằng V$SESSION/V$LOCK, xử lý bằng KILL SESSION, thêm deadlock và DDL lock. Khoảng 45 phút.
+sidebar:
+  order: 10
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~45 phút · **Bài học:** [/lessons/oca/09-concurrency-lock/](/lessons/oca/09-concurrency-lock/) · **Chủ đề thi:** 1Z0-082 – Managing Data Concurrency
+
+## Mục tiêu
+
+- Tạo xung đột row lock (enqueue TX) giữa hai user.
+- Tìm blocker, waiter, câu SQL cuối cùng của blocker bằng dynamic view.
+- Giải quyết bằng `ALTER SYSTEM KILL SESSION` và quan sát lỗi phía session bị kill.
+- Tái hiện deadlock (ORA-00060) và lỗi DDL gặp lock (ORA-00054).
+
+## Chuẩn bị
+
+- Ba cửa sổ terminal: **A** (NGREENBERG), **B** (SMAVRIS), **C** (DBA1 – người điều tra).
+- Activity Guide dùng sẵn user NGREENBERG và SMAVRIS (script `sol_upd_emp_110.sql`, `sol_upd_emp_110_hang.sql`) và điều tra bằng EM Express Performance Hub + Cloud Control (Real Time ADDM, Blocking Sessions). Ở đây ta tạo user và điều tra bằng SQL; phần EM Express vẫn có thể xem song song.
+
+Tạo user (Terminal C):
+
+```sql
+$ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+SQL> CREATE USER ngreenberg IDENTIFIED BY oracle_4U;
+SQL> CREATE USER smavris IDENTIFIED BY oracle_4U;
+SQL> GRANT CREATE SESSION TO ngreenberg, smavris;
+SQL> GRANT SELECT, UPDATE ON hr.employees TO ngreenberg, smavris;
+```
+
+## Các bước
+
+<Steps>
+
+1. **Terminal A: NGREENBERG cập nhật nhưng không commit**
+
+   ```sql
+   $ sqlplus ngreenberg/oracle_4U@localhost:1521/orclpdb1
+   SQL> SHOW USER
+   USER is "NGREENBERG"
+   SQL> UPDATE hr.employees SET phone_number = '650.555.1212' WHERE employee_id = 110;
+   1 row updated.
+   ```
+
+   Không commit, không thoát.
+
+2. **Terminal B: SMAVRIS cập nhật cùng dòng**
+
+   ```sql
+   $ sqlplus smavris/oracle_4U@localhost:1521/orclpdb1
+   SQL> UPDATE hr.employees SET salary = 8300 WHERE employee_id = 110;
+   ```
+
+   Kiểm tra: con trỏ đứng yên – đây là trạng thái "bị treo" người dùng phàn nàn.
+
+3. **Terminal C: tìm session bị chặn và session chặn**
+
+   ```sql
+   SQL> COL username FORMAT a12
+   SQL> COL event FORMAT a32
+   SQL> SELECT sid, serial#, username, blocking_session, event, seconds_in_wait, sql_id
+          FROM v$session WHERE blocking_session IS NOT NULL;
+   ```
+
+   ```text
+   SID SERIAL# USERNAME  BLOCKING_SESSION EVENT                          SECONDS_IN_WAIT
+   --- ------- --------- ---------------- ------------------------------ ---------------
+    45   12345 SMAVRIS                 272 enq: TX - row lock contention              37
+   ```
+
+   Thông tin về blocker:
+
+   ```sql
+   SQL> SELECT s.sid, s.serial#, s.username, s.status, s.machine, s.prev_sql_id, p.spid
+          FROM v$session s JOIN v$process p ON p.addr = s.paddr
+         WHERE s.sid IN (SELECT blocking_session FROM v$session WHERE blocking_session IS NOT NULL);
+   ```
+
+   Kiểm tra: blocker là NGREENBERG, `STATUS` = `INACTIVE` (đang chờ người dùng gõ lệnh, không làm gì cả nhưng vẫn giữ lock). Ghi lại SID, SERIAL#, SPID.
+
+4. **Xem lock đang giữ và đang chờ**
+
+   ```sql
+   SQL> SELECT sid, type, id1, id2, lmode, request, block
+          FROM v$lock WHERE type IN ('TX','TM') ORDER BY id1, request;
+   SQL> SELECT o.object_name, l.session_id, l.locked_mode
+          FROM v$locked_object l JOIN dba_objects o ON o.object_id = l.object_id;
+   ```
+
+   Kiểm tra: blocker có dòng TX `LMODE=6`, `BLOCK=1`; waiter có TX `REQUEST=6`. Cả hai đều giữ TM mode 3 (row exclusive) trên EMPLOYEES – TM mode 3 không chặn nhau, chỉ TX của cùng dòng mới chặn.
+
+5. **Câu SQL cuối cùng của blocker**
+
+   ```sql
+   SQL> SELECT sql_text FROM v$sql WHERE sql_id = '&prev_sql_id_cua_blocker';
+   ```
+
+   Kết quả: `UPDATE hr.employees SET phone_number = '650.555.1212' WHERE employee_id = 110`. Đây là thông tin guide xem ở mục **Previous SQL** của Cloud Control.
+
+   Trên EM Express: **Performance → Performance Hub → Current ADDM Findings**, finding "Unresolved hangs or session wait chains" cho cùng kết luận.
+
+6. **Giải quyết: kill blocker**
+
+   ```sql
+   SQL> ALTER SYSTEM KILL SESSION '272,54321' IMMEDIATE;
+   System altered.
+   ```
+
+   (thay `272,54321` bằng SID,SERIAL# bạn ghi ở bước 3)
+
+   <Aside type="caution">
+   Kill session sẽ rollback toàn bộ transaction chưa commit của người đó. Trong thực tế, liên hệ người dùng để họ commit/rollback trước khi kill. Lựa chọn cuối cùng là `kill -9 <SPID>` ở mức hệ điều hành – không bao giờ kill nhầm background process.
+   </Aside>
+
+7. **Terminal B: lệnh của SMAVRIS hoàn tất**
+
+   ```sql
+   1 row updated.
+   SQL> ROLLBACK;
+   SQL> exit
+   ```
+
+8. **Terminal A: session bị kill**
+
+   ```sql
+   SQL> SELECT sysdate FROM dual;
+   ERROR at line 1:
+   ORA-03113: end-of-file on communication channel
+   ```
+
+   Kiểm tra: tùy phiên bản có thể thấy `ORA-00028: your session has been killed`, `ORA-03135` hoặc `ORA-03113`. Đóng terminal A.
+
+9. **Deadlock**
+
+   Mở lại hai session A (NGREENBERG) và B (SMAVRIS), làm đúng thứ tự:
+
+   ```sql
+   A> UPDATE hr.employees SET salary = salary WHERE employee_id = 100;
+   B> UPDATE hr.employees SET salary = salary WHERE employee_id = 101;
+   A> UPDATE hr.employees SET salary = salary WHERE employee_id = 101;   -- A chờ B
+   B> UPDATE hr.employees SET salary = salary WHERE employee_id = 100;   -- B chờ A
+   ```
+
+   Sau khoảng 3 giây, **một** trong hai session nhận:
+
+   ```text
+   ORA-00060: deadlock detected while waiting for resource
+   ```
+
+   Kiểm tra: Oracle chỉ rollback **câu lệnh** gây deadlock, không rollback cả transaction. Alert log ghi `ORA-00060: Deadlock detected` kèm tên trace file. Chạy `ROLLBACK;` ở cả hai session.
+
+10. **DDL gặp lock và DDL_LOCK_TIMEOUT**
+
+    ```sql
+    A> UPDATE hr.employees SET salary = salary WHERE employee_id = 100;   -- giữ lock, chưa commit
+    C> ALTER TABLE hr.employees ADD (tmp_col NUMBER);
+    ORA-00054: resource busy and acquire with NOWAIT specified or timeout expired
+    C> ALTER SESSION SET ddl_lock_timeout = 30;
+    C> ALTER TABLE hr.employees ADD (tmp_col NUMBER);    -- chờ tối đa 30 giây
+    A> ROLLBACK;                                          -- C chạy tiếp thành công
+    C> ALTER TABLE hr.employees DROP (tmp_col);
+    ```
+
+    Kiểm tra: mặc định DDL không chờ (NOWAIT). `DDL_LOCK_TIMEOUT` cho DDL chờ trong số giây chỉ định.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SELECT COUNT(*) FROM v$session WHERE blocking_session IS NOT NULL;   -- 0
+SQL> SELECT phone_number, salary FROM hr.employees WHERE employee_id = 110;
+```
+
+Không còn session bị chặn; dòng 110 giữ nguyên giá trị gốc (cả hai thay đổi đều đã rollback).
+
+## Dọn dẹp
+
+```sql
+SQL> DROP USER ngreenberg CASCADE;
+SQL> DROP USER smavris CASCADE;
+SQL> SELECT column_name FROM dba_tab_columns WHERE owner='HR' AND table_name='EMPLOYEES' AND column_name='TMP_COL';  -- no rows
+```
+
+## Câu hỏi suy ngẫm
+
+- Vì sao Oracle không bao giờ "leo thang" (escalate) row lock lên table lock?
+- `SELECT ... FOR UPDATE NOWAIT` và `FOR UPDATE SKIP LOCKED` khác nhau thế nào, dùng khi nào?
+- Session INACTIVE nhưng đang giữ lock suốt nhiều giờ: bạn sẽ phòng ngừa bằng gì (profile IDLE_TIME, tham số `MAX_IDLE_TIME` có từ 12.2, sửa ứng dụng; `MAX_IDLE_BLOCKER_TIME` chỉ có từ 21c)?

@@ -1,0 +1,379 @@
+---
+title: "Lab 15 · Recovery và Flashback"
+description: Phục hồi khi mất data file, mất redo member, mất một control file; PDB point-in-time recovery; Flashback Query/Versions/Table/Drop/Database. Khoảng 120 phút (chia 2 buổi).
+sidebar:
+  order: 15
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~120 phút – Ngày 19: phần A–D (recovery), Ngày 20: phần E (flashback) · **Bài học:** [/lessons/ocp/04-recovery/](/lessons/ocp/04-recovery/), [/lessons/ocp/05-flashback/](/lessons/ocp/05-flashback/) · **Chủ đề thi:** 1Z0-083 – Performing Recovery, Using Flashback Technologies
+
+## Mục tiêu
+
+- Phục hồi complete khi mất một data file không thuộc SYSTEM trong PDB, trong khi CDB vẫn mở.
+- Xử lý mất một member redo log và mất một bản control file đã multiplex.
+- Thực hiện incomplete recovery ở mức PDB (PDB PITR) sau khi lỡ xóa bảng.
+- Dùng Flashback Query, Flashback Versions Query, Flashback Table, Flashback Drop, Flashback Database/PDB với restore point.
+
+## Chuẩn bị
+
+- Đã có [Lab 13](/labs/lab-13-br-config/) (ARCHIVELOG, FRA) và [Lab 14](/labs/lab-14-backup/) (có backup level 0 hợp lệ).
+- Activity Guide (Practice 15-1) xóa data file tablespace `EXAMPLE` bằng một Java stored procedure (`lab_15_01_03.sql`, `lab_15_01_04.sql`) rồi sửa bằng **Data Recovery Advisor** trong Cloud Control. Lab này xóa file bằng lệnh `rm` của Linux (đơn giản, minh bạch hơn) trên một tablespace tạo riêng.
+- Data Recovery Advisor (`LIST FAILURE`, `ADVISE FAILURE`, `REPAIR FAILURE`) **không hỗ trợ CDB/PDB** và đã deprecated từ 21c, nên lab dùng lệnh RESTORE/RECOVER trực tiếp. Bạn vẫn cần biết DRA cho câu hỏi thi về non-CDB.
+- Đường dẫn ví dụ: `/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/`.
+
+<Aside type="caution">
+Lab này cố tình xóa file của database. Chỉ làm trên máy lab, sau khi đã kiểm tra có backup: `rman target /` → `LIST BACKUP SUMMARY;`.
+</Aside>
+
+## Các bước
+
+### Phần A – Mất data file non-system trong PDB
+
+<Steps>
+
+1. **Tạo tablespace và dữ liệu thử**
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE TABLESPACE lab15 DATAFILE '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/lab15_01.dbf' SIZE 20M;
+   SQL> CREATE TABLE regions_copy TABLESPACE lab15 AS SELECT * FROM hr.regions;
+   SQL> SELECT * FROM regions_copy;
+   SQL> SELECT file_id FROM dba_data_files WHERE tablespace_name = 'LAB15';
+   ```
+
+   Ghi lại `FILE_ID` (ví dụ 13). Rồi backup tablespace:
+
+   ```text
+   $ rman target /
+   RMAN> BACKUP TABLESPACE orclpdb1:lab15;
+   RMAN> exit
+   ```
+
+2. **Thêm dữ liệu sau backup (để thấy recovery áp redo)**
+
+   ```sql
+   SQL> INSERT INTO regions_copy VALUES (5, 'Antarctica');
+   SQL> COMMIT;
+   SQL> CONNECT / AS SYSDBA
+   SQL> ALTER SYSTEM SWITCH LOGFILE;
+   ```
+
+3. **Giả lập mất file**
+
+   ```bash
+   $ rm /u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/lab15_01.dbf
+   ```
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> ALTER SYSTEM FLUSH BUFFER_CACHE;
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> SELECT * FROM dba1.regions_copy;
+   ORA-01116: error in opening database file 13
+   ORA-01110: data file 13: '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/lab15_01.dbf'
+   ORA-27041: unable to open file
+   Linux-x86_64 Error: 2: No such file or directory
+   ```
+
+   Kiểm tra: CDB và các tablespace khác của ORCLPDB1 vẫn hoạt động; chỉ đối tượng trong LAB15 lỗi.
+
+4. **Đưa file offline, restore và recover**
+
+   Đưa file offline từ bên trong PDB (session SYS ở bước 3 vẫn đang ở ORCLPDB1):
+
+   ```sql
+   SQL> ALTER DATABASE DATAFILE 13 OFFLINE;
+   ```
+
+   Restore và recover bằng RMAN kết nối CDB$ROOT (số file là duy nhất trong cả CDB):
+
+   ```text
+   $ rman target /
+   RMAN> RESTORE DATAFILE 13;
+   RMAN> RECOVER DATAFILE 13;
+   RMAN> exit
+   ```
+
+   Kết quả mong đợi (rút gọn):
+
+   ```text
+   channel ORA_DISK_1: restoring datafile 00013 to /u01/.../lab15_01.dbf
+   ...
+   starting media recovery
+   media recovery complete, elapsed time: 00:00:01
+   ```
+
+   Đưa file online lại:
+
+   ```sql
+   SQL> ALTER DATABASE DATAFILE 13 ONLINE;
+   ```
+
+   Kiểm tra: `SELECT file#, status FROM v$datafile WHERE file# = 13;` = `ONLINE`. Script mà DRA/Cloud Control sinh ra trong guide cũng chỉ gồm offline → `RESTORE DATAFILE` → `RECOVER DATAFILE` → online. Cách khác khi đứng ở root: `RESTORE TABLESPACE orclpdb1:lab15; RECOVER TABLESPACE orclpdb1:lab15;`.
+
+5. **Xác nhận dữ liệu**
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT * FROM regions_copy ORDER BY region_id;
+   ```
+
+   Kiểm tra: có 5 dòng, kể cả `Antarctica` thêm **sau** backup – nhờ archived/online redo. Đây là complete recovery.
+
+</Steps>
+
+### Phần B – Mất một member redo log
+
+<Steps>
+
+1. **Chọn một member của group INACTIVE**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> SELECT l.group#, l.status, f.member FROM v$log l JOIN v$logfile f USING (group#) ORDER BY 1;
+   ```
+
+   Chọn group INACTIVE có 2 member (đã thêm ở Lab 13), ví dụ group 3 member `redo03b.log`.
+
+2. **Xóa file và gây lỗi**
+
+   ```bash
+   $ rm /u01/app/oracle/fast_recovery_area/ORCLCDB/redo03b.log
+   ```
+
+   ```sql
+   SQL> ALTER SYSTEM SWITCH LOGFILE;    -- lặp đến khi group 3 thành CURRENT
+   SQL> SELECT group#, status, member FROM v$logfile WHERE group# = 3;
+   ```
+
+   Kiểm tra: database **vẫn chạy** (còn member kia); member mất có `STATUS` = `INVALID`; alert log ghi `ORA-00313: open failed for members of log group 3` và `ORA-00312`.
+
+3. **Thay member hỏng**
+
+   ```sql
+   SQL> ALTER SYSTEM SWITCH LOGFILE;    -- để group 3 không còn CURRENT
+   SQL> ALTER SYSTEM CHECKPOINT;        -- để group 3 thành INACTIVE
+   SQL> ALTER DATABASE DROP LOGFILE MEMBER '/u01/app/oracle/fast_recovery_area/ORCLCDB/redo03b.log';
+   SQL> ALTER DATABASE ADD LOGFILE MEMBER '/u01/app/oracle/fast_recovery_area/ORCLCDB/redo03b.log' TO GROUP 3;
+   ```
+
+   Kiểm tra: sau vài lần switch, member mới hết `INVALID`. Nếu group chưa archive, có thể cần `ALTER DATABASE CLEAR LOGFILE GROUP 3;`.
+
+</Steps>
+
+### Phần C – Mất một bản control file (multiplexed)
+
+<Steps>
+
+1. **Giả lập mất control file thứ hai**
+
+   ```sql
+   SQL> SELECT name FROM v$controlfile;
+   ```
+
+   <Aside type="caution">
+   Chỉ xóa bản **thứ hai trở đi** và chắc chắn còn ít nhất một bản nguyên vẹn. Mất toàn bộ control file phải restore từ autobackup – nằm ngoài phạm vi lab này.
+   </Aside>
+
+   ```bash
+   $ rm /u01/app/oracle/fast_recovery_area/ORCLCDB/control02.ctl
+   ```
+
+   ```sql
+   SQL> ALTER SYSTEM CHECKPOINT;
+   ```
+
+   Kiểm tra: instance có thể bị abort ngay hoặc khi ghi control file; alert log ghi `ORA-00210`, `ORA-00202`.
+
+2. **Khôi phục bằng cách chép bản còn lại**
+
+   ```sql
+   SQL> SHUTDOWN ABORT
+   SQL> host cp /u01/app/oracle/oradata/ORCLCDB/control01.ctl /u01/app/oracle/fast_recovery_area/ORCLCDB/control02.ctl
+   SQL> STARTUP
+   ```
+
+   Kiểm tra: startup thành công, không cần recovery dữ liệu (các bản multiplex giống hệt nhau). Mở PDB nếu cần.
+
+</Steps>
+
+### Phần D – PDB point-in-time recovery
+
+<Steps>
+
+1. **Ghi lại SCN rồi "lỡ tay" xóa bảng**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> SELECT current_scn FROM v$database;     -- ví dụ 2456789, ghi lại
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> DROP TABLE dba1.regions_copy PURGE;
+   ```
+
+2. **Đóng PDB và recover tới SCN trước khi xóa**
+
+   ```text
+   $ rman target /
+   RMAN> ALTER PLUGGABLE DATABASE orclpdb1 CLOSE;
+   RMAN> RUN {
+           SET UNTIL SCN 2456789;
+           RESTORE PLUGGABLE DATABASE orclpdb1;
+           RECOVER PLUGGABLE DATABASE orclpdb1;
+         }
+   RMAN> ALTER PLUGGABLE DATABASE orclpdb1 OPEN RESETLOGS;
+   ```
+
+   Kiểm tra: với local undo (mặc định 19c), RMAN không cần auxiliary instance. CDB$ROOT và PDB khác không bị ảnh hưởng.
+
+3. **Xác nhận**
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT COUNT(*) FROM regions_copy;     -- 5
+   SQL> SELECT name, open_mode FROM v$pdbs;
+   ```
+
+   Kiểm tra: bảng quay lại. Mọi thay đổi khác trong PDB sau SCN đó cũng mất – đó là cái giá của incomplete recovery. Từ 12c còn có `RECOVER TABLE ... UNTIL SCN ... AUXILIARY DESTINATION ...` để phục hồi riêng một bảng.
+
+4. **Backup lại ngay sau OPEN RESETLOGS**
+
+   ```text
+   RMAN> BACKUP PLUGGABLE DATABASE orclpdb1;
+   ```
+
+</Steps>
+
+### Phần E – Flashback
+
+<Steps>
+
+1. **Chuẩn bị bảng và bật row movement**
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE TABLE emp_fb AS SELECT employee_id, last_name, salary FROM hr.employees;
+   SQL> ALTER TABLE emp_fb ENABLE ROW MOVEMENT;
+   SQL> SELECT TO_CHAR(SYSTIMESTAMP,'YYYY-MM-DD HH24:MI:SS') t0 FROM dual;   -- ghi lại t0
+   ```
+
+   Chờ khoảng 1 phút để timestamp ánh xạ được sang SCN.
+
+2. **Gây thay đổi sai**
+
+   ```sql
+   SQL> UPDATE emp_fb SET salary = salary * 2 WHERE employee_id = 100;
+   SQL> COMMIT;
+   SQL> UPDATE emp_fb SET salary = 1 WHERE employee_id = 100;
+   SQL> COMMIT;
+   SQL> DELETE emp_fb WHERE employee_id BETWEEN 101 AND 105;
+   SQL> COMMIT;
+   ```
+
+3. **Flashback Query**
+
+   ```sql
+   SQL> SELECT salary FROM emp_fb AS OF TIMESTAMP TO_TIMESTAMP('&t0','YYYY-MM-DD HH24:MI:SS')
+         WHERE employee_id = 100;
+   SQL> SELECT COUNT(*) FROM emp_fb AS OF TIMESTAMP TO_TIMESTAMP('&t0','YYYY-MM-DD HH24:MI:SS');
+   ```
+
+   Kiểm tra: thấy lương gốc 24000 và 107 dòng – dữ liệu dựng lại từ undo.
+
+4. **Flashback Versions Query**
+
+   ```sql
+   SQL> SELECT versions_startscn, versions_operation, salary
+          FROM emp_fb VERSIONS BETWEEN TIMESTAMP TO_TIMESTAMP('&t0','YYYY-MM-DD HH24:MI:SS') AND SYSTIMESTAMP
+         WHERE employee_id = 100 ORDER BY versions_startscn NULLS FIRST;
+   ```
+
+   ```text
+   VERSIONS_STARTSCN V     SALARY
+   ----------------- - ----------
+                           24000
+             2457001 U      48000
+             2457010 U          1
+   ```
+
+5. **Flashback Table**
+
+   ```sql
+   SQL> FLASHBACK TABLE emp_fb TO TIMESTAMP TO_TIMESTAMP('&t0','YYYY-MM-DD HH24:MI:SS');
+   SQL> SELECT COUNT(*), MAX(salary) FROM emp_fb;
+   ```
+
+   Kiểm tra: 107 dòng, lương 100 trở về 24000. Cần `ROW MOVEMENT` và undo còn đủ (Lab 09).
+
+6. **Flashback Drop**
+
+   ```sql
+   SQL> DROP TABLE emp_fb;
+   SQL> SELECT object_name, original_name, droptime FROM user_recyclebin;
+   SQL> FLASHBACK TABLE emp_fb TO BEFORE DROP;
+   SQL> SELECT COUNT(*) FROM emp_fb;
+   ```
+
+   Kiểm tra: bảng quay lại từ recycle bin (index giữ tên `BIN$...`, cần đổi tên lại nếu muốn). `DROP ... PURGE` thì không cứu được bằng cách này.
+
+7. **Bật Flashback Database (mức CDB)**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> SHOW PARAMETER db_flashback_retention_target
+   SQL> ALTER DATABASE FLASHBACK ON;
+   SQL> SELECT flashback_on FROM v$database;     -- YES
+   ```
+
+   Kiểm tra: có process RVWR, flashback log nằm trong FRA (`V$FLASHBACK_DATABASE_LOG`).
+
+8. **Restore point và Flashback PDB**
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> CREATE RESTORE POINT before_batch GUARANTEE FLASHBACK DATABASE;
+   SQL> TRUNCATE TABLE dba1.emp_fb;
+   SQL> ALTER SESSION SET CONTAINER = CDB$ROOT;
+   SQL> ALTER PLUGGABLE DATABASE orclpdb1 CLOSE;
+   SQL> FLASHBACK PLUGGABLE DATABASE orclpdb1 TO RESTORE POINT before_batch;
+   SQL> ALTER PLUGGABLE DATABASE orclpdb1 OPEN RESETLOGS;
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> SELECT COUNT(*) FROM dba1.emp_fb;   -- 107
+   ```
+
+   Kiểm tra: TRUNCATE (DDL, không flashback table được) đã được hoàn tác bằng flashback PDB. `SELECT name, guarantee_flashback_database, pdb_restore_point FROM v$restore_point;` thấy restore point mức PDB.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```text
+RMAN> REPORT SCHEMA;
+RMAN> VALIDATE PLUGGABLE DATABASE orclpdb1;
+```
+
+```sql
+SQL> SELECT COUNT(*) FROM v$recover_file;    -- 0
+SQL> SELECT name, open_mode FROM v$pdbs;
+```
+
+## Dọn dẹp
+
+```sql
+$ sqlplus / as sysdba
+SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+SQL> DROP RESTORE POINT before_batch;
+SQL> DROP TABLE dba1.emp_fb PURGE;
+SQL> DROP TABLESPACE lab15 INCLUDING CONTENTS AND DATAFILES;
+SQL> PURGE DBA_RECYCLEBIN;
+SQL> ALTER SESSION SET CONTAINER = CDB$ROOT;
+SQL> ALTER DATABASE FLASHBACK OFF;          -- hoặc giữ nếu FRA đủ chỗ
+```
+
+Guaranteed restore point không xóa sẽ giữ flashback log mãi và làm đầy FRA – luôn dọn sau khi dùng. Chạy một backup level 0 mới (`BACKUP INCREMENTAL LEVEL 0 DATABASE PLUS ARCHIVELOG;`) vì PDB đã qua OPEN RESETLOGS.
+
+## Câu hỏi suy ngẫm
+
+- Vì sao mất data file SYSTEM của CDB$ROOT buộc phải đóng CDB, còn mất data file USERS của PDB thì không?
+- Complete và incomplete recovery khác nhau thế nào về archived log cần có và về `RESETLOGS`?
+- Flashback Table, Flashback Drop, Flashback Database lần lượt dựa vào nguồn dữ liệu nào (undo, recycle bin, flashback log)?

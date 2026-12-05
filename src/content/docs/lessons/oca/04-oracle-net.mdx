@@ -1,0 +1,218 @@
+---
+title: "Ngày 4 · Oracle Net Services"
+description: Cấu hình listener, service, các naming method (Easy Connect, tnsnames.ora), hiểu dedicated và shared server, tạo database link.
+sidebar:
+  order: 4
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Giải thích quá trình client kết nối tới database qua listener.
+- Cấu hình listener, phân biệt đăng ký service động (dynamic) và tĩnh (static).
+- Dùng được Easy Connect, local naming (tnsnames.ora) và biết các naming method khác.
+- So sánh dedicated server với shared server, biết tham số cấu hình shared server.
+- Tạo và dùng database link.
+
+## Khái niệm chính
+
+### Quá trình kết nối
+
+**Oracle Net** là lớp phần mềm giúp client và database trao đổi qua mạng (thường TCP/IP). Phía server có **listener**, một process chạy riêng (không thuộc instance) nghe yêu cầu kết nối trên một cổng, mặc định **1521**.
+
+1. Client phân giải **connect identifier** (alias, chuỗi Easy Connect) thành **connect descriptor** gồm host, port, service name.
+2. Client gửi yêu cầu tới listener.
+3. Listener kiểm tra service có được đăng ký không. Nếu có, với dedicated server: listener tạo (spawn) một server process và chuyển kết nối cho nó; với shared server: listener chuyển kết nối cho một dispatcher.
+4. Sau khi kết nối được thiết lập, client làm việc trực tiếp với server process/dispatcher. **Listener ngừng chạy không ảnh hưởng tới session đã kết nối**, chỉ chặn kết nối mới.
+
+### Service
+
+**Service** là tên logic đại diện cho một workload của database. Client kết nối theo **service name**, không theo tên instance. Một database có thể có nhiều service; trong RAC một service có thể chạy trên nhiều instance.
+
+- Mỗi PDB tự có một service mặc định trùng tên PDB. Không nên dùng service mặc định này cho ứng dụng; nên tạo service riêng bằng `DBMS_SERVICE` (single instance) hoặc `srvctl` (Oracle Restart/RAC).
+- `SID` (system identifier) là tên instance. Kết nối theo SID là cách cũ, không dùng được để vào PDB.
+
+```sql title="Tạo service cho ứng dụng trong PDB"
+ALTER SESSION SET CONTAINER = orclpdb;
+EXEC dbms_service.create_service(service_name => 'hr_app', network_name => 'hr_app');
+EXEC dbms_service.start_service('hr_app');
+```
+
+### Listener và đăng ký service
+
+**Dynamic registration**: process **LREG** của instance tự đăng ký service, instance name, tải với listener (khoảng mỗi 60 giây hoặc ngay khi chạy `ALTER SYSTEM REGISTER`). Mặc định đăng ký với listener cổng 1521 trên máy local. Listener ở cổng khác cần đặt `LOCAL_LISTENER`; listener ở máy khác (ví dụ SCAN của RAC) dùng `REMOTE_LISTENER`.
+
+**Static registration**: khai báo trong `listener.ora` mục `SID_LIST_<tên_listener>`. Cần khi muốn kết nối từ xa vào instance đang **tắt** để STARTUP (ví dụ RMAN duplicate, Data Guard broker), vì instance tắt thì không có LREG để đăng ký.
+
+```text title="listener.ora (ví dụ)"
+LISTENER =
+  (DESCRIPTION_LIST =
+    (DESCRIPTION =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = dbhost)(PORT = 1521))))
+
+SID_LIST_LISTENER =
+  (SID_LIST =
+    (SID_DESC =
+      (GLOBAL_DBNAME = orcl_static)
+      (ORACLE_HOME = /u01/app/oracle/product/19.0.0/dbhome_1)
+      (SID_NAME = orcl)))
+```
+
+Trong output `lsnrctl status`, service đăng ký động có trạng thái **READY** (hoặc BLOCKED nếu instance đang NOMOUNT/restricted), service tĩnh có trạng thái **UNKNOWN** vì listener không biết instance có đang chạy hay không.
+
+```bash title="Quản lý listener"
+lsnrctl status            # trạng thái, file cấu hình, service
+lsnrctl services          # chi tiết handler của từng service
+lsnrctl start | stop | reload
+lsnrctl status LISTENER2  # listener không tên mặc định
+```
+
+File cấu hình nằm ở `$ORACLE_HOME/network/admin` hoặc thư mục do biến `TNS_ADMIN` chỉ định.
+
+### Naming method
+
+| Phương pháp | Cách phân giải | Ghi chú |
+|---|---|---|
+| **Easy Connect** | Chuỗi `host[:port][/service_name][:server][/instance]` | Không cần file cấu hình; mặc định port 1521 |
+| **Local naming** | File `tnsnames.ora` trên client | Phổ biến nhất, hỗ trợ failover, load balancing |
+| **Directory naming** | Thư mục LDAP (OID, Active Directory) | Quản lý tập trung |
+| **External naming** | Dịch vụ tên bên ngoài (ví dụ NIS) | Ít dùng |
+
+Thứ tự thử các phương pháp đặt trong `sqlnet.ora` của client:
+
+```text title="sqlnet.ora"
+NAMES.DIRECTORY_PATH = (TNSNAMES, EZCONNECT, LDAP)
+```
+
+```text title="tnsnames.ora"
+ORCLPDB =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = dbhost)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = orclpdb)))
+```
+
+```bash title="Easy Connect và Easy Connect Plus (19c)"
+sqlplus hr@dbhost:1521/orclpdb
+sqlplus hr@dbhost/orclpdb:dedicated
+# 19c Easy Connect Plus: nhiều host, giao thức, tham số
+sqlplus hr@"tcp://host1,host2:1521/hr_app?connect_timeout=10&retry_count=3"
+```
+
+`tnsping <alias>` kiểm tra phân giải tên và việc liên lạc được với listener; nó **không** kiểm tra service có tồn tại hay database có mở không.
+
+### Dedicated server và shared server
+
+| | Dedicated server | Shared server |
+|---|---|---|
+| Server process | Mỗi session một process | Một nhóm shared server (Snnn) phục vụ nhiều session |
+| Thành phần trung gian | Không | Dispatcher (Dnnn), request queue và response queue trong SGA |
+| UGA (dữ liệu session) | Trong PGA | Trong SGA (large pool nếu có, nếu không thì shared pool) |
+| Phù hợp | Batch, job dài, DBA, ít session | Rất nhiều session nhàn rỗi, OLTP ngắn |
+
+Luồng shared server: listener chuyển client tới dispatcher → dispatcher đưa request vào **request queue chung** → shared server rảnh lấy ra xử lý → kết quả vào **response queue riêng của dispatcher** → dispatcher trả cho client.
+
+Tham số: `SHARED_SERVERS` (lớn hơn 0 là bật shared server), `MAX_SHARED_SERVERS`, `DISPATCHERS`, `MAX_DISPATCHERS`, `SHARED_SERVER_SESSIONS`, `CIRCUITS`.
+
+```sql title="Bật shared server"
+ALTER SYSTEM SET dispatchers = '(PROTOCOL=TCP)(DISPATCHERS=2)' SCOPE=BOTH;
+ALTER SYSTEM SET shared_servers = 4 SCOPE=BOTH;
+```
+
+<Aside type="caution">
+Các thao tác quản trị như STARTUP/SHUTDOWN, RMAN backup/recovery nên dùng **dedicated server**. Client buộc dùng dedicated bằng `(SERVER=DEDICATED)` trong connect descriptor hoặc `:dedicated` trong Easy Connect, kể cả khi shared server đang bật.
+</Aside>
+
+Một kỹ thuật khác là **DRCP** (Database Resident Connection Pooling): pool server process ở mức database, dùng cho ứng dụng không có connection pool riêng (ví dụ PHP). Kết nối bằng `:POOLED`.
+
+### Database link
+
+**Database link** là đối tượng schema cho phép một session truy cập đối tượng ở database khác như thể ở local.
+
+```sql title="Tạo và dùng database link"
+-- Fixed user: luôn kết nối bằng user/mật khẩu cố định
+CREATE DATABASE LINK sales_link
+  CONNECT TO sales_ro IDENTIFIED BY "Secret#123"
+  USING 'SALESPDB';                       -- alias tnsnames.ora hoặc chuỗi Easy Connect
+
+-- Connected user: dùng chính user/mật khẩu của session hiện tại
+CREATE DATABASE LINK hr_link USING 'dbhost2:1521/hrpdb';
+
+-- Public link: mọi user dùng được (cần quyền CREATE PUBLIC DATABASE LINK)
+CREATE PUBLIC DATABASE LINK rpt_link CONNECT TO rpt IDENTIFIED BY "Rpt#2024" USING 'RPTPDB';
+
+SELECT COUNT(*) FROM orders@sales_link;
+CREATE SYNONYM remote_orders FOR orders@sales_link;
+```
+
+Chuỗi trong `USING` được phân giải **trên máy chủ database local**, nên alias phải nằm trong tnsnames.ora của server, không phải của máy client. Nếu `GLOBAL_NAMES = TRUE` thì tên link phải trùng global name của database đích. Quyền cần: `CREATE DATABASE LINK` (private), `CREATE PUBLIC DATABASE LINK` (public). Transaction có DML qua link là distributed transaction, dùng two-phase commit; lỗi treo do RECO xử lý.
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Trạng thái listener | `lsnrctl status`, `lsnrctl services` |
+| Buộc đăng ký lại service | `ALTER SYSTEM REGISTER;` |
+| Service đang chạy | `V$SERVICES`, `V$ACTIVE_SERVICES`, `DBA_SERVICES` |
+| Kiểu server của session | `V$SESSION.SERVER` (DEDICATED, SHARED, NONE) |
+| Dispatcher, shared server | `V$DISPATCHER`, `V$SHARED_SERVER`, `V$CIRCUIT`, `V$QUEUE` |
+| Database link | `DBA_DB_LINKS`, `USER_DB_LINKS`, `V$DBLINK` |
+| Listener mà instance đăng ký | `SHOW PARAMETER local_listener` |
+
+```sql title="Session đang dùng dedicated hay shared?"
+SQL> SELECT username, server, service_name FROM v$session WHERE username IS NOT NULL;
+
+USERNAME   SERVER    SERVICE_NAME
+---------- --------- ------------
+HR         DEDICATED orclpdb
+APP        SHARED    hr_app
+```
+
+`SERVER = NONE` nghĩa là session shared server đang nhàn rỗi, không gắn với shared server nào.
+
+## Điểm hay ra thi
+
+- Listener không thuộc instance; tắt listener không ngắt session đã kết nối.
+- Từ 12c, LREG (không phải PMON) đăng ký service động. Listener không chạy ở cổng 1521 local thì phải đặt `LOCAL_LISTENER`.
+- Static registration cần để kết nối từ xa và STARTUP instance đang tắt; trạng thái hiển thị UNKNOWN.
+- Easy Connect không cần tnsnames.ora; port mặc định 1521; không hỗ trợ cấu hình nâng cao như tnsnames (19c Easy Connect Plus đã bổ sung nhiều tùy chọn).
+- `tnsping` chỉ kiểm tra listener, không kiểm tra database.
+- Shared server: request queue dùng chung, response queue riêng cho mỗi dispatcher; UGA nằm trong SGA.
+- Thao tác DBA (startup, shutdown, RMAN) nên chạy qua dedicated server.
+- Alias trong `USING` của database link được phân giải trên server chứa link.
+- Kết nối vào PDB phải qua service name (không qua SID).
+
+## Khác biệt 12c → 19c
+
+- 12c: LREG thay PMON đăng ký service.
+- 19c: **Easy Connect Plus** hỗ trợ nhiều host/port, `tcps://`, tham số dạng `?name=value` (ví dụ `wallet_location`, `retry_count`).
+- 19c: tham số `SERVICE_NAMES` được khuyến cáo không dùng nữa (cần kiểm tra trạng thái deprecated trong tài liệu 19c); Oracle khuyên quản lý service bằng `DBMS_SERVICE` hoặc `srvctl`.
+
+## Tự kiểm tra
+
+1. Listener bị dừng lúc 10:00. Các session đã kết nối từ 9:00 bị ảnh hưởng thế nào? Người dùng mới thì sao?
+2. Listener chạy cổng 1522. Instance không xuất hiện trong `lsnrctl services`. Sửa thế nào?
+3. Bạn cần kết nối từ máy khác bằng `sys` để STARTUP một instance đang tắt. Cần cấu hình gì?
+4. Shared server đang bật. Vì sao session chạy RMAN backup lại nên dùng dedicated server, và chỉ định thế nào?
+5. User A tạo database link bằng alias `REMOTEDB`, alias này có trong tnsnames.ora trên laptop của A nhưng không có trên server. Truy vấn qua link sẽ ra sao?
+
+<details>
+<summary>Đáp án</summary>
+
+1. Session cũ vẫn làm việc bình thường. Kết nối mới qua mạng bị lỗi (ORA-12541: no listener). Kết nối local bằng bequeath (`sqlplus / as sysdba`) vẫn được.
+2. Đặt `ALTER SYSTEM SET local_listener='(ADDRESS=(PROTOCOL=TCP)(HOST=dbhost)(PORT=1522))';` rồi `ALTER SYSTEM REGISTER;`.
+3. Static registration trong listener.ora (`SID_LIST_LISTENER`), password file với `REMOTE_LOGIN_PASSWORDFILE=EXCLUSIVE`, kết nối qua service tĩnh đó bằng `AS SYSDBA`.
+4. Shared server dành cho call ngắn; job dài chiếm shared server làm các session khác phải chờ, và một số thao tác quản trị đòi dedicated. Dùng `(SERVER=DEDICATED)` hoặc `host/service:dedicated`.
+5. Lỗi ORA-12154 (không phân giải được identifier), vì chuỗi `USING` được phân giải trên server database chứa link.
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-05-network/](/labs/lab-05-network/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=network](/luyen-thi/?exam=1z0-082&topic=network)
+- Net Services Administrator's Guide 19c: [docs.oracle.com/en/database/oracle/oracle-database/19/netag/](https://docs.oracle.com/en/database/oracle/oracle-database/19/netag/)
+- Net Services Reference 19c (cú pháp listener.ora, sqlnet.ora): [docs.oracle.com/en/database/oracle/oracle-database/19/netrf/](https://docs.oracle.com/en/database/oracle/oracle-database/19/netrf/)

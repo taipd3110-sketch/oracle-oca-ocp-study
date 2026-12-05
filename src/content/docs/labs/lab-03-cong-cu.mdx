@@ -1,0 +1,187 @@
+---
+title: "Lab 03 · Công cụ quản trị: SQL*Plus, EM Express, user DBA1"
+description: Tạo user quản trị DBA1, kết nối bằng SQL*Plus/EZConnect, mở EM Express 19c và tra cứu data dictionary. Khoảng 40 phút.
+sidebar:
+  order: 3
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~40 phút · **Bài học:** [/lessons/oca/02-cong-cu-quan-tri/](/lessons/oca/02-cong-cu-quan-tri/) · **Chủ đề thi:** 1Z0-082 – Oracle Database Management Tools
+
+## Mục tiêu
+
+- Tạo một tài khoản quản trị riêng (DBA1) thay vì dùng SYS/SYSTEM hằng ngày.
+- Kết nối bằng SQL*Plus theo ba cách: OS authentication, password file (AS SYSDBA), EZConnect tới PDB.
+- Tìm cổng và mở **EM Express** 19c.
+- Phân biệt data dictionary view (`DBA_`, `ALL_`, `USER_`, `CDB_`) và dynamic performance view (`V$`).
+
+## Chuẩn bị
+
+- CDB `ORCLCDB`, PDB `ORCLPDB1` đang mở, listener chạy ở cổng 1521.
+- Activity Guide 12c dùng Enterprise Manager **Cloud Control** (Practice 3-1, 3-2) để đăng ký database và tạo admin EM. Môi trường lab 19c thông thường không có Cloud Control (cần OMS + repository riêng) nên lab này bỏ phần đó và thay bằng EM Express + SQL*Plus. Ý tưởng "mỗi DBA có tài khoản riêng" vẫn giữ nguyên.
+- Script gốc `lab_03_03_01.sh` tạo DBA1 trong non-CDB `orcl`; ở đây DBA1 là **local user trong ORCLPDB1**.
+
+## Các bước
+
+<Steps>
+
+1. **Đặt môi trường và kết nối bằng OS authentication**
+
+   ```bash
+   $ . oraenv
+   ORACLE_SID = [oracle] ? ORCLCDB
+   $ sqlplus / as sysdba
+   SQL> SHOW USER
+   USER is "SYS"
+   SQL> SHOW CON_NAME
+   CON_NAME
+   ------------------------------
+   CDB$ROOT
+   ```
+
+   Kiểm tra: kết nối không cần mật khẩu vì user Linux `oracle` thuộc nhóm OSDBA (`dba`). Xác nhận bằng lệnh `id oracle`.
+
+2. **Tạo user DBA1 trong ORCLPDB1**
+
+   Nội dung tương đương script `lab_03_03_01.sql` của Activity Guide, đã chỉnh cho PDB:
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> CREATE USER dba1 IDENTIFIED BY oracle_4U
+          DEFAULT TABLESPACE users
+          TEMPORARY TABLESPACE temp
+          ACCOUNT UNLOCK;
+   User created.
+   SQL> GRANT dba, sysdba TO dba1;
+   Grant succeeded.
+   ```
+
+   Kiểm tra:
+
+   ```sql
+   SQL> SELECT username, sysdba, con_id FROM v$pwfile_users;
+   ```
+
+   ```text
+   USERNAME   SYSDB CON_ID
+   ---------- ----- ------
+   SYS        TRUE       0
+   DBA1       TRUE       3
+   ```
+
+   DBA1 xuất hiện trong password file với `CON_ID` của ORCLPDB1. Nếu muốn một tài khoản quản trị dùng cho mọi container, tạo **common user** `C##DBA1` ở CDB$ROOT với `CONTAINER=ALL`.
+
+3. **Kết nối tới PDB bằng EZConnect**
+
+   ```bash
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> SHOW CON_NAME
+   CON_NAME
+   ------------------------------
+   ORCLPDB1
+   SQL> exit
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1 as sysdba
+   SQL> SHOW USER
+   USER is "SYS"
+   ```
+
+   Kiểm tra: khi kết nối `AS SYSDBA`, `SHOW USER` luôn trả về `SYS` dù đăng nhập bằng DBA1. Trong audit trail vẫn ghi user gốc là DBA1 – đó là lý do nên dùng tài khoản riêng.
+
+   <Aside type="tip">
+   Lỗi `ORA-12514 listener does not currently know of service` nghĩa là service `orclpdb1` chưa đăng ký với listener: kiểm tra PDB đã mở chưa (`SELECT name, open_mode FROM v$pdbs;`) rồi chạy `ALTER SYSTEM REGISTER;`.
+   </Aside>
+
+4. **Tìm cổng EM Express**
+
+   Script `lab_03_03_02.sql` của Activity Guide chỉ là khối PL/SQL đọc cổng. Bản 19c dùng HTTPS:
+
+   ```sql
+   SQL> CONNECT / AS SYSDBA
+   SQL> SELECT DBMS_XDB_CONFIG.GETHTTPSPORT() AS https_port FROM dual;
+   ```
+
+   ```text
+   HTTPS_PORT
+   ----------
+         5500
+   ```
+
+   Nếu kết quả là 0, bật cổng:
+
+   ```sql
+   SQL> EXEC DBMS_XDB_CONFIG.SETHTTPSPORT(5500);
+   ```
+
+   Kiểm tra: `lsnrctl status | grep 5500` thấy endpoint `(PROTOCOL=tcps)(PORT=5500)`.
+
+5. **(Tùy chọn) Cổng EM Express riêng cho PDB**
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> EXEC DBMS_XDB_CONFIG.SETHTTPSPORT(5501);
+   SQL> SELECT DBMS_XDB_CONFIG.GETHTTPSPORT() FROM dual;
+   ```
+
+   Kiểm tra: kết quả 5501. Trong 19c có thể bật "Global Port" để một cổng 5500 quản lý mọi PDB: `EXEC DBMS_XDB_CONFIG.SETGLOBALPORTENABLED(TRUE);` ở CDB$ROOT.
+
+6. **Đăng nhập EM Express**
+
+   Mở trình duyệt tới `https://<host>:5500/em`, chấp nhận chứng chỉ tự ký. Nhập `dba1` / `oracle_4U`, ô **Container Name** điền `ORCLPDB1`, chọn **as sysdba**.
+
+   Kiểm tra: trang **Database Home** hiển thị trạng thái, biểu đồ hoạt động. EM Express 19c dùng giao diện Oracle JET (không cần Flash như 12c).
+
+7. **Data dictionary và dynamic performance view**
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT COUNT(*) FROM dictionary;
+   SQL> SELECT table_name FROM dictionary WHERE table_name LIKE 'DBA_TAB%' AND ROWNUM <= 5;
+   SQL> SELECT COUNT(*) FROM user_tables;
+   SQL> SELECT COUNT(*) FROM all_tables;
+   SQL> SELECT COUNT(*) FROM dba_tables;
+   SQL> SELECT name, open_mode FROM v$database;
+   ```
+
+   Kiểm tra: số lượng tăng dần `USER_` ≤ `ALL_` ≤ `DBA_`. Ở CDB$ROOT có thêm họ view `CDB_` (ví dụ `CDB_TABLES` có cột `CON_ID`).
+
+8. **SQL*Plus cơ bản**
+
+   ```sql
+   SQL> SET LINESIZE 200 PAGESIZE 100
+   SQL> COL username FORMAT a20
+   SQL> DESC dba_users
+   SQL> SELECT username, account_status FROM dba_users WHERE oracle_maintained = 'N';
+   SQL> SPOOL /tmp/lab03.txt
+   SQL> SELECT sysdate FROM dual;
+   SQL> SPOOL OFF
+   SQL> host cat /tmp/lab03.txt
+   ```
+
+   Kiểm tra: file `/tmp/lab03.txt` chứa kết quả. Cột `ORACLE_MAINTAINED` (12c+) giúp lọc user hệ thống.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> CONNECT / AS SYSDBA
+SQL> SELECT con_id, username, account_status FROM cdb_users WHERE username = 'DBA1';
+```
+
+Kết quả mong đợi: một dòng, `CON_ID` = 3, `ACCOUNT_STATUS` = `OPEN`. EM Express đăng nhập được bằng DBA1.
+
+## Dọn dẹp
+
+**Không xóa DBA1**: các lab sau (04 → 21) dùng tài khoản này. Chỉ xóa file tạm:
+
+```bash
+$ rm -f /tmp/lab03.txt
+```
+
+Nếu muốn làm lại từ đầu: `ALTER SESSION SET CONTAINER=ORCLPDB1; DROP USER dba1 CASCADE;` rồi chạy lại bước 2.
+
+## Câu hỏi suy ngẫm
+
+- Khi nào bạn chọn common user `C##DBA1` thay vì local user `DBA1`?
+- Tại sao kết nối `/ as sysdba` không cần mật khẩu, còn kết nối qua listener `as sysdba` thì cần password file?
+- EM Express khác Cloud Control ở điểm nào (kiến trúc, phạm vi quản lý, chi phí)?

@@ -1,0 +1,234 @@
+---
+title: "Lab 05 · Oracle Net: tnsnames, EZConnect, listener thứ hai"
+description: Tạo net service name, kết nối bằng local naming và EZConnect, dựng LISTENER2 cổng 1561 và cho CDB đăng ký vào cả hai listener. Khoảng 50 phút.
+sidebar:
+  order: 5
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~50 phút · **Bài học:** [/lessons/oca/04-oracle-net/](/lessons/oca/04-oracle-net/) · **Chủ đề thi:** 1Z0-082 – Configuring Oracle Net Services
+
+## Mục tiêu
+
+- Tạo net service name trong `tnsnames.ora` (local naming) và kiểm tra bằng `tnsping`.
+- Kết nối bằng EZConnect tới CDB và PDB.
+- Tạo listener thứ hai `LISTENER2` ở cổng 1561, khởi động bằng `lsnrctl`.
+- Cấu hình `LOCAL_LISTENER` để service đăng ký động (dynamic registration) vào cả hai listener.
+- Trả lại cấu hình ban đầu.
+
+## Chuẩn bị
+
+- CDB `ORCLCDB`, PDB `ORCLPDB1`, listener mặc định `LISTENER` cổng 1521.
+- Activity Guide (Practice 5-1) kết nối tới database `orcl` trên máy của bạn cùng lớp. Nếu bạn chỉ có một máy, cho `TESTORCL` trỏ về chính máy mình; nếu có máy thứ hai, thay `localhost` bằng IP máy đó.
+- Guide dùng công cụ đồ họa `netmgr`; lab này sửa file trực tiếp (nhanh hơn và giống thực tế trên server không có GUI). `netmgr` hoặc `netca` vẫn dùng được nếu bạn có X11.
+- Thư mục cấu hình mặc định: `$ORACLE_HOME/network/admin` (hoặc thư mục trong biến `TNS_ADMIN` nếu có).
+
+## Các bước
+
+<Steps>
+
+1. **Sao lưu file cấu hình mạng**
+
+   ```bash
+   $ . oraenv                       # ORCLCDB
+   $ cd $ORACLE_HOME/network/admin
+   $ ls -l
+   $ cp tnsnames.ora tnsnames.ora.lab05
+   $ cp listener.ora listener.ora.lab05
+   ```
+
+   Kiểm tra: có hai file `.lab05` để khôi phục khi cần.
+
+2. **Ghi lại cấu hình listener hiện tại**
+
+   ```bash
+   $ lsnrctl status
+   $ lsnrctl services | grep -i service
+   ```
+
+   ```text
+   Service "ORCLCDB" has 1 instance(s).
+   Service "orclpdb1" has 1 instance(s).
+   Service "ORCLCDBXDB" has 1 instance(s).
+   ...
+   ```
+
+   Kiểm tra: mỗi PDB đang mở có một service cùng tên. Ghi lại giá trị `LOCAL_LISTENER` hiện tại:
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> SHOW PARAMETER local_listener
+   ```
+
+   DBCA 19c thường đặt `LOCAL_LISTENER=LISTENER_ORCLCDB`. Chép lại giá trị này – bước dọn dẹp cần.
+
+3. **Tạo net service name TESTORCL**
+
+   Thêm vào cuối `tnsnames.ora`:
+
+   ```text
+   TESTORCL =
+     (DESCRIPTION =
+       (ADDRESS = (PROTOCOL = TCP)(HOST = localhost)(PORT = 1521))
+       (CONNECT_DATA =
+         (SERVER = DEDICATED)
+         (SERVICE_NAME = orclpdb1)
+       )
+     )
+   ```
+
+   ```bash
+   $ tnsping testorcl
+   Used TNSNAMES adapter to resolve the alias
+   ...
+   OK (10 msec)
+   ```
+
+   Kiểm tra: `tnsping` chỉ kiểm tra listener trả lời, **không** kiểm tra service hay mật khẩu.
+
+4. **Kết nối bằng local naming và EZConnect**
+
+   ```bash
+   $ sqlplus system@testorcl
+   ```
+
+   ```sql
+   SQL> SELECT instance_name, host_name FROM v$instance;
+   SQL> SELECT SYS_CONTEXT('USERENV','CON_NAME') con, SYS_CONTEXT('USERENV','SERVICE_NAME') svc FROM dual;
+   SQL> exit
+   ```
+
+   ```text
+   CON        SVC
+   ---------- ----------
+   ORCLPDB1   orclpdb1
+   ```
+
+   Tương tự không cần tnsnames:
+
+   ```bash
+   $ sqlplus system@//localhost:1521/orclpdb1
+   $ sqlplus system@localhost:1521/ORCLCDB
+   ```
+
+   Kiểm tra: kết nối thứ nhất vào ORCLPDB1, thứ hai vào CDB$ROOT.
+
+5. **Khai báo LISTENER2 trong listener.ora**
+
+   Thêm vào `listener.ora`:
+
+   ```text
+   LISTENER2 =
+     (DESCRIPTION_LIST =
+       (DESCRIPTION =
+         (ADDRESS = (PROTOCOL = TCP)(HOST = localhost)(PORT = 1561))
+       )
+     )
+   ```
+
+   Nếu muốn máy khác kết nối được, thay `localhost` bằng hostname thật của máy.
+
+6. **Khởi động LISTENER2**
+
+   ```bash
+   $ lsnrctl start listener2
+   ...
+   Listening on: (DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=127.0.0.1)(PORT=1561)))
+   ...
+   The listener supports no services
+   The command completed successfully
+   ```
+
+   Kiểm tra: "supports no services" là đúng – database chưa biết listener này tồn tại.
+
+7. **Tạo alias cho hai listener trong tnsnames.ora**
+
+   Activity Guide tạo hai net service name `Listener1` và `Listener2`. Với `LOCAL_LISTENER` chỉ cần phần địa chỉ:
+
+   ```text
+   LISTENER1 = (ADDRESS = (PROTOCOL = TCP)(HOST = localhost)(PORT = 1521))
+   LISTENER2 = (ADDRESS = (PROTOCOL = TCP)(HOST = localhost)(PORT = 1561))
+   ```
+
+8. **Cho CDB đăng ký vào cả hai listener**
+
+   ```sql
+   SQL> ALTER SYSTEM SET local_listener = 'LISTENER1,LISTENER2' SCOPE = BOTH;
+   System altered.
+   SQL> ALTER SYSTEM REGISTER;
+   SQL> SHOW PARAMETER local_listener
+   NAME            TYPE    VALUE
+   --------------- ------- --------------------
+   local_listener  string  LISTENER1,LISTENER2
+   ```
+
+   Kiểm tra: `LOCAL_LISTENER` chỉ đặt ở CDB$ROOT; LREG của instance đăng ký service của **tất cả** PDB đang mở.
+
+9. **Kiểm tra LISTENER2 và kết nối qua cổng 1561**
+
+   ```bash
+   $ lsnrctl status listener2
+   ...
+   Service "ORCLCDB" has 1 instance(s).
+     Instance "ORCLCDB", status READY, has 1 handler(s) for this service...
+   Service "orclpdb1" has 1 instance(s).
+     Instance "ORCLCDB", status READY, has 1 handler(s) for this service...
+   $ sqlplus dba1/oracle_4U@localhost:1561/orclpdb1
+   SQL> SELECT SYS_CONTEXT('USERENV','CON_NAME') FROM dual;
+   SQL> exit
+   ```
+
+   Kiểm tra: status `READY` (đăng ký động). Status `UNKNOWN` sẽ xuất hiện nếu service được khai báo tĩnh bằng `SID_LIST` trong `listener.ora`.
+
+10. **Xem log của listener**
+
+    ```bash
+    $ lsnrctl status listener2 | grep -i "log file"
+    $ tail -5 $ORACLE_BASE/diag/tnslsnr/$(hostname -s)/listener2/trace/listener2.log
+    ```
+
+    Kiểm tra: thấy dòng `establish * orclpdb1 * 0` ứng với lần kết nối ở bước 9.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+- `tnsping testorcl` trả về `OK`.
+- `lsnrctl services listener2` liệt kê `orclpdb1` với trạng thái `READY`.
+- Kết nối EZConnect qua cổng 1561 thành công.
+
+## Dọn dẹp
+
+<Aside type="caution">
+Khôi phục đúng giá trị `LOCAL_LISTENER` gốc bạn đã ghi ở bước 2. Đặt sai có thể khiến listener chính không còn thấy service, mọi client sẽ gặp ORA-12514.
+</Aside>
+
+```bash
+$ lsnrctl stop listener2
+$ sqlplus / as sysdba
+```
+
+```sql
+-- Nếu giá trị gốc là LISTENER_ORCLCDB:
+SQL> ALTER SYSTEM SET local_listener = 'LISTENER_ORCLCDB' SCOPE = BOTH;
+-- Nếu giá trị gốc rỗng:
+SQL> ALTER SYSTEM RESET local_listener SCOPE = BOTH;
+SQL> ALTER SYSTEM SET local_listener = '' SCOPE = MEMORY;
+SQL> ALTER SYSTEM REGISTER;
+SQL> exit
+```
+
+```bash
+$ cd $ORACLE_HOME/network/admin
+$ cp tnsnames.ora.lab05 tnsnames.ora
+$ cp listener.ora.lab05 listener.ora
+$ lsnrctl services | grep -i orclpdb1      # phải còn service orclpdb1
+```
+
+Activity Guide reset `LOCAL_LISTENER` với `SCOPE=SPFILE` rồi restart instance; làm như trên không cần restart.
+
+## Câu hỏi suy ngẫm
+
+- `tnsping` thành công nhưng `sqlplus` báo ORA-12514. Nguyên nhân thường gặp là gì?
+- So sánh dynamic registration (LREG) với static registration (`SID_LIST_LISTENER`). Khi nào bắt buộc phải dùng static (gợi ý: RMAN duplicate, startup từ xa)?
+- Vì sao EZConnect tiện cho lab nhưng production thường dùng tnsnames hoặc LDAP?

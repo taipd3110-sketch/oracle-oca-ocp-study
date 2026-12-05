@@ -1,0 +1,239 @@
+---
+title: Data Guard
+description: Kiến trúc Oracle Data Guard 19c với physical standby và broker, các bước dựng standby bằng RMAN active duplicate, switchover, failover, kiểm tra và lỗi thường gặp.
+sidebar:
+  order: 6
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+## Định nghĩa và khi nào dùng
+
+**Oracle Data Guard** duy trì một hoặc nhiều **standby database** là bản sao của **primary database**, được cập nhật liên tục bằng cách gửi và áp dụng redo. Khi primary gặp sự cố hoặc cần bảo trì, standby có thể nhận vai trò primary bằng **switchover** (có kế hoạch, không mất dữ liệu) hoặc **failover** (sự cố).
+
+| Loại standby | Cách áp dụng | Đặc điểm |
+| --- | --- | --- |
+| Physical standby | Redo Apply (media recovery), giống primary từng block | Phổ biến nhất, hỗ trợ mọi kiểu dữ liệu, có thể mở read-only (Active Data Guard) |
+| Logical standby | SQL Apply (dịch redo thành SQL) | Có thể có thêm object riêng; hạn chế kiểu dữ liệu, ít dùng |
+| Snapshot standby | Physical standby tạm mở read-write để test | Vẫn nhận redo, apply khi chuyển lại |
+| Far Sync instance | Chỉ nhận và chuyển tiếp redo, không có datafile | Zero data loss ở khoảng cách xa (license Active Data Guard) |
+
+Dùng khi: cần DR khác site, cần RPO gần 0, cần nâng cấp/vá với downtime thấp (transient logical standby), muốn offload backup hoặc báo cáo (Active Data Guard). Data Guard có sẵn trong Enterprise Edition; **Active Data Guard** (mở read-only khi đang apply, DML redirect, Far Sync) là option tính phí.
+
+## Thành phần
+
+| Thành phần | Vai trò |
+| --- | --- |
+| LGWR + TTnn (redo transport) | Gửi redo từ primary tới standby (SYNC hoặc ASYNC) |
+| RFS | Process nhận redo trên standby, ghi vào standby redo log |
+| Standby redo log (SRL) | Nơi nhận redo trên standby, cho phép real-time apply |
+| MRP0 + PRnn | Managed Recovery Process áp dụng redo |
+| ARCn | Archive SRL trên standby, giải quyết gap (FAL) |
+| `fal_server` | Nơi standby lấy archived log bị thiếu |
+| Broker (DMON) + DGMGRL | Quản lý cấu hình tập trung, switchover/failover một lệnh |
+| Observer | Tiến trình trên máy thứ ba cho Fast-Start Failover |
+
+## Sơ đồ
+
+```text
+   Site A (primary)                                   Site B (standby)
+  +--------------------------+     redo (SYNC/ASYNC)   +--------------------------+
+  |  ORCL  (PRIMARY)         |  ---------------------> |  ORCL_STBY (PHYSICAL)    |
+  |  LGWR -> TTnn            |        Oracle Net       |  RFS -> standby redo log |
+  |  online redo -> ARCn     |  <- FAL (gap request) - |  MRP0 apply -> datafiles |
+  |  DMON (broker)           |  <====== broker =====>  |  DMON (broker)           |
+  +--------------------------+                         +--------------------------+
+                \                                          /
+                 \---------- Observer (site C, tùy chọn) --/
+```
+
+## Yêu cầu phần cứng và OS
+
+- Máy standby cùng OS và kiến trúc (physical standby cùng endian; một số kết hợp Linux/Windows được hỗ trợ, cần kiểm tra MOS).
+- Cùng phiên bản và cùng RU Oracle software ở primary và standby (khác RU chỉ tạm thời trong lúc vá rolling theo hướng dẫn).
+- Dung lượng storage standby bằng primary, cộng FRA đủ cho archived log.
+- Băng thông mạng lớn hơn tốc độ sinh redo đỉnh (xem lượng redo theo giờ ở [Giám sát hằng ngày](/commands/monitor-hang-ngay/)); SYNC cần độ trễ mạng thấp (thường dưới 5 ms round trip).
+- Primary ở `ARCHIVELOG` và `FORCE LOGGING`.
+
+## Các bước dựng physical standby (19c, có broker)
+
+Ví dụ: primary `ORCL` trên `prim.example.com`, standby `ORCL_STBY` trên `stby.example.com`, cùng `db_name=ORCL`, filesystem giống nhau.
+
+<Steps>
+
+1. **Cài software trên standby** giống primary (cùng ORACLE_HOME, cùng RU), không tạo database.
+
+2. **Chuẩn bị primary** (SQL).
+
+   ```sql
+   SELECT log_mode, force_logging FROM v$database;
+   ALTER DATABASE FORCE LOGGING;
+   -- ARCHIVELOG nếu chưa bật: SHUTDOWN IMMEDIATE; STARTUP MOUNT; ALTER DATABASE ARCHIVELOG; ALTER DATABASE OPEN;
+   ALTER SYSTEM SET standby_file_management = AUTO SCOPE = BOTH;
+   ALTER SYSTEM SET db_unique_name = ORCL SCOPE = SPFILE;    -- thường đã là ORCL
+
+   -- Standby redo log: cùng size online redo, số group = số group online + 1 (mỗi thread)
+   SELECT group#, thread#, bytes / 1048576 AS mb FROM v$log;
+   ALTER DATABASE ADD STANDBY LOGFILE THREAD 1 GROUP 11 SIZE 512M;
+   ALTER DATABASE ADD STANDBY LOGFILE THREAD 1 GROUP 12 SIZE 512M;
+   ALTER DATABASE ADD STANDBY LOGFILE THREAD 1 GROUP 13 SIZE 512M;
+   ALTER DATABASE ADD STANDBY LOGFILE THREAD 1 GROUP 14 SIZE 512M;
+
+   ALTER DATABASE FLASHBACK ON;    -- để reinstate sau failover
+   ```
+
+3. **Cấu hình Oracle Net trên cả hai máy.** `tnsnames.ora` có cả hai alias; listener có đăng ký tĩnh (cần cho duplicate và broker).
+
+   ```text title="tnsnames.ora (cả hai máy)"
+   ORCL      = (DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=prim.example.com)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL)))
+   ORCL_STBY = (DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=stby.example.com)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL_STBY)(UR=A)))
+   ```
+
+   ```text title="listener.ora trên standby (trích)"
+   SID_LIST_LISTENER =
+     (SID_LIST =
+       (SID_DESC = (GLOBAL_DBNAME = ORCL_STBY)        (ORACLE_HOME = /u01/app/oracle/product/19.0.0/dbhome_1) (SID_NAME = ORCL))
+       (SID_DESC = (GLOBAL_DBNAME = ORCL_STBY_DGMGRL) (ORACLE_HOME = /u01/app/oracle/product/19.0.0/dbhome_1) (SID_NAME = ORCL))
+     )
+   ```
+
+   Trên primary thêm tương tự `ORCL_DGMGRL`. Sau đó `lsnrctl reload`.
+
+4. **Copy password file** từ primary sang standby (tên theo SID standby) và tạo thư mục.
+
+   ```bash
+   scp prim:$ORACLE_HOME/dbs/orapwORCL $ORACLE_HOME/dbs/orapwORCL
+   mkdir -p /u01/app/oracle/admin/ORCL_STBY/adump /u02/oradata/ORCL /u03/fra
+   ```
+
+5. **Khởi động instance standby ở NOMOUNT** với pfile tối thiểu.
+
+   ```bash
+   echo "db_name=ORCL" > /tmp/initORCL.ora
+   export ORACLE_SID=ORCL
+   sqlplus / as sysdba <<'EOF'
+   STARTUP NOMOUNT PFILE='/tmp/initORCL.ora';
+   EOF
+   ```
+
+6. **Tạo standby bằng RMAN active duplicate** (chạy từ primary hoặc standby).
+
+   ```bash
+   rman target sys/'Str0ng#Pass'@ORCL auxiliary sys/'Str0ng#Pass'@ORCL_STBY
+   ```
+
+   ```text
+   RMAN> DUPLICATE TARGET DATABASE FOR STANDBY FROM ACTIVE DATABASE
+           USING COMPRESSED BACKUPSET
+           DORECOVER
+           SPFILE
+             SET db_unique_name='ORCL_STBY'
+             SET audit_file_dest='/u01/app/oracle/admin/ORCL_STBY/adump'
+             SET fal_server='ORCL'
+             SET log_archive_dest_2=''
+             SET dg_broker_start='FALSE'
+           NOFILENAMECHECK;
+   ```
+
+   Nếu đường dẫn khác giữa hai máy, thêm `SET db_file_name_convert=...` và `SET log_file_name_convert=...`.
+
+7. **Bật broker và tạo cấu hình.**
+
+   ```sql
+   -- trên cả primary và standby
+   ALTER SYSTEM SET dg_broker_start = TRUE SCOPE = BOTH;
+   ```
+
+   ```text
+   $ dgmgrl sys/'Str0ng#Pass'@ORCL
+   DGMGRL> CREATE CONFIGURATION dg_orcl AS PRIMARY DATABASE IS ORCL CONNECT IDENTIFIER IS ORCL;
+   DGMGRL> ADD DATABASE ORCL_STBY AS CONNECT IDENTIFIER IS ORCL_STBY MAINTAINED AS PHYSICAL;
+   DGMGRL> ENABLE CONFIGURATION;
+   DGMGRL> SHOW CONFIGURATION;
+   ```
+
+8. **Chọn protection mode** (mặc định Maximum Performance). Ví dụ Maximum Availability:
+
+   ```text
+   DGMGRL> EDIT DATABASE ORCL SET PROPERTY LogXptMode='SYNC';
+   DGMGRL> EDIT DATABASE ORCL_STBY SET PROPERTY LogXptMode='SYNC';
+   DGMGRL> EDIT CONFIGURATION SET PROTECTION MODE AS MaxAvailability;
+   ```
+
+9. **Cấu hình RMAN** trên primary để không xóa archivelog chưa apply.
+
+   ```text
+   RMAN> CONFIGURE ARCHIVELOG DELETION POLICY TO APPLIED ON ALL STANDBY;
+   ```
+
+</Steps>
+
+<Aside type="tip">
+Thiết lập service `-role PRIMARY` (qua `srvctl` hoặc trigger `AFTER STARTUP` gọi `DBMS_SERVICE.START_SERVICE`) và tnsnames có cả hai địa chỉ: sau switchover, ứng dụng tự kết nối đúng primary mới.
+</Aside>
+
+## Switchover và failover
+
+| | Switchover | Failover |
+| --- | --- | --- |
+| Khi nào | Có kế hoạch: bảo trì, diễn tập DR | Primary mất, không phục hồi kịp |
+| Mất dữ liệu | Không | Không nếu SYNC và standby đã nhận đủ; có thể mất với ASYNC |
+| Primary cũ | Thành standby ngay | Cần `REINSTATE` (có Flashback Database) hoặc dựng lại |
+| Lệnh broker | `SWITCHOVER TO ORCL_STBY;` | `FAILOVER TO ORCL_STBY;` |
+
+Quy trình switchover an toàn:
+
+```text
+DGMGRL> SHOW CONFIGURATION;                   -- SUCCESS
+DGMGRL> VALIDATE DATABASE ORCL_STBY;          -- "Ready for Switchover: Yes"
+DGMGRL> SWITCHOVER TO ORCL_STBY;
+DGMGRL> SHOW CONFIGURATION;                   -- ORCL_STBY là primary
+```
+
+Sau failover, khi máy cũ sửa xong:
+
+```text
+DGMGRL> REINSTATE DATABASE ORCL;
+```
+
+Toàn bộ lệnh: [Sổ tay Data Guard broker](/commands/data-guard-broker/).
+
+## Kiểm tra sau khi dựng
+
+```sql
+-- Primary
+SELECT dest_id, status, error FROM v$archive_dest WHERE dest_id = 2;
+ALTER SYSTEM ARCHIVE LOG CURRENT;
+-- Standby
+SELECT database_role, open_mode, protection_mode FROM v$database;
+SELECT name, value FROM v$dataguard_stats WHERE name IN ('transport lag', 'apply lag');
+SELECT name, role, action, sequence# FROM v$dataguard_process;
+SELECT thread#, MAX(sequence#) FROM v$archived_log WHERE applied = 'YES' GROUP BY thread#;
+```
+
+## Lỗi thường gặp
+
+| Lỗi | Nguyên nhân | Cách xử lý |
+| --- | --- | --- |
+| `ORA-01017` / `ORA-16191` khi gửi redo | Password file khác nhau | Copy lại password file từ primary; từ 12.2 thay đổi sau đó được đồng bộ qua redo, nhưng lần dựng đầu phải copy tay |
+| `ORA-12514` khi duplicate | Instance NOMOUNT chưa có service | Đăng ký tĩnh trong listener, thêm `(UR=A)` |
+| `ORA-16698` khi add database vào broker | `log_archive_dest_n` đã đặt tay | Xóa đích đó rồi add lại |
+| `ORA-16853: apply lag has exceeded specified threshold` | Standby apply chậm hoặc transport lỗi | Xem `V$DATAGUARD_STATS`, alert log standby |
+| Gap không tự lấp | Archived log đã bị xóa trên primary | Restore log từ backup, hoặc `RECOVER STANDBY DATABASE FROM SERVICE ORCL` (18c+) |
+| `ORA-01110` file mới không có trên standby | `standby_file_management=MANUAL` | Đặt `AUTO`, tạo file bằng `ALTER DATABASE CREATE DATAFILE` |
+| Failover xong không reinstate được | Primary cũ không bật Flashback Database | Dựng lại standby bằng duplicate |
+
+## Lệnh vận hành
+
+| Việc | Lệnh |
+| --- | --- |
+| Trạng thái | `DGMGRL> SHOW CONFIGURATION;` |
+| Lag | `SELECT name, value FROM v$dataguard_stats;` |
+| Tạm dừng apply | `EDIT DATABASE ORCL_STBY SET STATE='APPLY-OFF';` |
+| Snapshot standby | `CONVERT DATABASE ORCL_STBY TO SNAPSHOT STANDBY;` |
+| Backup từ standby | RMAN backup trên standby (dùng recovery catalog chung) |
+
+## Tham khảo
+
+- [Data Guard Concepts and Administration 19c](https://docs.oracle.com/en/database/oracle/oracle-database/19/sbydb/)
+- [Data Guard Broker 19c](https://docs.oracle.com/en/database/oracle/oracle-database/19/dgbkr/)

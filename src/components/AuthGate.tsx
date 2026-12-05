@@ -21,10 +21,10 @@ export default function AuthGate({ children }: { children: (s: Session | null) =
   }, []);
 
   if (!supabase) return <>{children(null)}</>;
-  if (!ready) return <p>Đang kiểm tra đăng nhập…</p>;
+  if (!ready) return <p className="sync" role="status">Đang kiểm tra đăng nhập…</p>;
   if (session) return (
     <>
-      <p className="sync">Đăng nhập: {session.user.email} · <button type="button" className="link" onClick={() => supabase!.auth.signOut()}>Đăng xuất</button></p>
+      <p className="sync auth-status">Đăng nhập: <b>{session.user.email}</b> · <button type="button" className="link" onClick={() => supabase!.auth.signOut()}>Đăng xuất</button></p>
       {children(session)}
     </>
   );
@@ -49,20 +49,22 @@ export default function AuthGate({ children }: { children: (s: Session | null) =
   return (
     <div className="quiz-card auth">
       <h3>Đăng nhập để luyện đề</h3>
-      <p>Phần luyện dump chỉ dành cho email được cấp quyền. Tiến độ sẽ được đồng bộ giữa các thiết bị.</p>
+      <p className="src">Phần luyện dump chỉ dành cho email được cấp quyền. Tiến độ sẽ được đồng bộ giữa các thiết bị.</p>
       {step === 'email' ? (
         <form onSubmit={sendCode}>
           <label>Email <input type="email" required value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" /></label>
-          <button type="submit" className="primary" disabled={busy}>Gửi mã đăng nhập</button>
+          <div className="btn-row"><button type="submit" className="primary" disabled={busy} aria-busy={busy}>{busy ? 'Đang gửi…' : 'Gửi mã đăng nhập'}</button></div>
         </form>
       ) : (
         <form onSubmit={verify}>
-          <label>Mã trong email <input inputMode="numeric" required value={code} onChange={e => setCode(e.target.value)} autoComplete="one-time-code" /></label>
-          <button type="submit" className="primary" disabled={busy}>Đăng nhập</button>{' '}
-          <button type="button" onClick={() => setStep('email')}>Đổi email</button>
+          <label>Mã trong email <input className="code-input" inputMode="numeric" required value={code} onChange={e => setCode(e.target.value)} autoComplete="one-time-code" /></label>
+          <div className="btn-row">
+            <button type="submit" className="primary" disabled={busy} aria-busy={busy}>{busy ? 'Đang kiểm tra…' : 'Đăng nhập'}</button>
+            <button type="button" onClick={() => setStep('email')}>Đổi email</button>
+          </div>
         </form>
       )}
-      {msg && <p className="hint">{msg}</p>}
+      {msg && <p className="hint" role="status" aria-live="polite">{msg}</p>}
     </div>
   );
 }

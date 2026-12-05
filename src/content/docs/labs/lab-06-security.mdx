@@ -1,0 +1,264 @@
+---
+title: "Lab 06 · User, role, profile và least privilege"
+description: Tạo user ứng dụng, profile giới hạn idle time, role HRCLERK/HRMANAGER và ba user phòng nhân sự trong ORCLPDB1. Khoảng 60 phút.
+sidebar:
+  order: 6
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~60 phút · **Bài học:** [/lessons/oca/05-user-bao-mat/](/lessons/oca/05-user-bao-mat/) · **Chủ đề thi:** 1Z0-082 – Managing Users, Roles and Privileges
+
+## Mục tiêu
+
+- Tạo user sở hữu ứng dụng (`INVENTORY`) với quota trên tablespace.
+- Tạo profile `HRPROFILE` giới hạn idle 15 phút và hiểu vai trò của `RESOURCE_LIMIT`.
+- Tạo role `HRCLERK` (SELECT, UPDATE) và `HRMANAGER` (INSERT, DELETE + HRCLERK) trên mọi bảng của HR.
+- Tạo ba user DHAMBY, RPANDYA, JGOODMAN với mật khẩu hết hạn ngay, kiểm tra quyền thực tế.
+- Viết script tạo user có tham số bằng biến thay thế `&&` của SQL*Plus.
+
+## Chuẩn bị
+
+- Đã có user DBA1 ([Lab 03](/labs/lab-03-cong-cu/)) và schema mẫu **HR** trong ORCLPDB1 (xem phần Chuẩn bị chung ở [trang tổng quan](/labs/)). Kiểm tra: `SELECT COUNT(*) FROM hr.employees;` trả về 107.
+- Activity Guide làm phần lớn bằng EM Express (Security → Profiles/Roles/Users). Lab này viết thẳng lệnh SQL – chính là các lệnh bạn thấy khi bấm **Show SQL** trong EM Express.
+- Mọi lệnh chạy trong PDB:
+
+```bash
+$ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+```
+
+## Các bước
+
+<Steps>
+
+1. **Tạo user INVENTORY**
+
+   ```sql
+   SQL> CREATE USER inventory IDENTIFIED BY oracle_4U
+          DEFAULT TABLESPACE users
+          QUOTA UNLIMITED ON users;
+   User created.
+   SQL> GRANT CREATE SESSION, CREATE TABLE TO inventory;
+   Grant succeeded.
+   ```
+
+   Kiểm tra:
+
+   ```sql
+   SQL> SELECT username, default_tablespace, account_status FROM dba_users WHERE username='INVENTORY';
+   SQL> SELECT tablespace_name, max_bytes FROM dba_ts_quotas WHERE username='INVENTORY';
+   ```
+
+   `MAX_BYTES` = -1 nghĩa là không giới hạn. Guide cấp role `CONNECT`; ở đây cấp đúng hai system privilege cần thiết (least privilege). Lab 07 sẽ dùng INVENTORY.
+
+2. **Tạo profile HRPROFILE**
+
+   ```sql
+   SQL> CREATE PROFILE hrprofile LIMIT IDLE_TIME 15;
+   Profile created.
+   SQL> SELECT resource_name, limit FROM dba_profiles
+         WHERE profile = 'HRPROFILE' AND limit <> 'DEFAULT';
+   ```
+
+   ```text
+   RESOURCE_NAME   LIMIT
+   --------------- -----
+   IDLE_TIME       15
+   ```
+
+   Kiểm tra: mọi giới hạn khác là `DEFAULT` – tức lấy theo profile `DEFAULT`.
+
+3. **Kiểm tra RESOURCE_LIMIT**
+
+   ```sql
+   SQL> SHOW PARAMETER resource_limit
+   NAME            TYPE    VALUE
+   --------------- ------- -----
+   resource_limit  boolean TRUE
+   ```
+
+   Từ 12.1.0.2 giá trị mặc định là `TRUE` (guide 12.1.0.1 phải bật bằng tay). Nếu máy bạn là `FALSE`: `ALTER SYSTEM SET resource_limit = TRUE SCOPE=BOTH;`. Lưu ý: tham số này chỉ chi phối **resource limit** (IDLE_TIME, SESSIONS_PER_USER…); **password limit** (FAILED_LOGIN_ATTEMPTS, PASSWORD_LIFE_TIME…) luôn được áp dụng.
+
+4. **Tạo role HRCLERK**
+
+   ```sql
+   SQL> CREATE ROLE hrclerk;
+   SQL> BEGIN
+          FOR t IN (SELECT table_name FROM dba_tables WHERE owner = 'HR') LOOP
+            EXECUTE IMMEDIATE 'GRANT SELECT, UPDATE ON hr.' || t.table_name || ' TO hrclerk';
+          END LOOP;
+        END;
+        /
+   PL/SQL procedure successfully completed.
+   ```
+
+   Kiểm tra:
+
+   ```sql
+   SQL> SELECT table_name, privilege FROM dba_tab_privs WHERE grantee = 'HRCLERK' ORDER BY 1, 2;
+   ```
+
+   Mỗi bảng HR (COUNTRIES, DEPARTMENTS, EMPLOYEES, JOBS, JOB_HISTORY, LOCATIONS, REGIONS) có hai dòng SELECT và UPDATE.
+
+5. **Tạo role HRMANAGER**
+
+   ```sql
+   SQL> CREATE ROLE hrmanager;
+   SQL> GRANT hrclerk TO hrmanager;
+   SQL> BEGIN
+          FOR t IN (SELECT table_name FROM dba_tables WHERE owner = 'HR') LOOP
+            EXECUTE IMMEDIATE 'GRANT INSERT, DELETE ON hr.' || t.table_name || ' TO hrmanager';
+          END LOOP;
+        END;
+        /
+   ```
+
+   Kiểm tra:
+
+   ```sql
+   SQL> SELECT granted_role FROM dba_role_privs WHERE grantee = 'HRMANAGER';
+   GRANTED_ROLE
+   ------------
+   HRCLERK
+   ```
+
+6. **Tạo DHAMBY và lưu thành script**
+
+   Tạo file `/home/oracle/P6script.sql` (tương đương việc chép lệnh từ **Show SQL** của EM Express vào gedit trong guide):
+
+   ```sql
+   create user "DHAMBY" identified by newuser profile "HRPROFILE"
+     password expire account unlock
+     default tablespace "USERS" temporary tablespace "TEMP";
+   grant create session to "DHAMBY";
+   grant "HRCLERK" to "DHAMBY";
+   exit
+   ```
+
+   ```bash
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1 @/home/oracle/P6script.sql
+   User created.
+   Grant succeeded.
+   Grant succeeded.
+   ```
+
+7. **Tạo RPANDYA bằng cách sửa script**
+
+   ```bash
+   $ sed -i 's/DHAMBY/RPANDYA/g' /home/oracle/P6script.sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1 @/home/oracle/P6script.sql
+   ```
+
+   Kiểm tra: `SELECT username, profile, account_status FROM dba_users WHERE username IN ('DHAMBY','RPANDYA');` – cả hai `EXPIRED`, profile `HRPROFILE`.
+
+8. **Tham số hóa script để tạo JGOODMAN**
+
+   ```bash
+   $ sed -i 's/RPANDYA/\&\&username/g; s/HRCLERK/\&\&role/g' /home/oracle/P6script.sql
+   $ cat /home/oracle/P6script.sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1 @/home/oracle/P6script.sql
+   Enter value for username: JGOODMAN
+   old   1: create user "&&username" identified by newuser ...
+   new   1: create user "JGOODMAN" identified by newuser ...
+   User created.
+   ...
+   Enter value for role: HRMANAGER
+   Grant succeeded.
+   ```
+
+   Kiểm tra: SQL*Plus chỉ hỏi mỗi biến **một lần**. Với `&` đơn, nó sẽ hỏi lại ở mỗi lần xuất hiện.
+
+9. **Kiểm tra quyền của DHAMBY (clerk)**
+
+   ```bash
+   $ sqlplus dhamby/newuser@localhost:1521/orclpdb1
+   ERROR:
+   ORA-28001: the password has expired
+   Changing password for dhamby
+   New password: oracle_4U
+   Retype new password: oracle_4U
+   Password changed
+   ```
+
+   ```sql
+   SQL> SELECT salary FROM hr.employees WHERE employee_id = 197;
+       SALARY
+   ----------
+         3000
+   SQL> DELETE FROM hr.employees WHERE employee_id = 197;
+   ORA-01031: insufficient privileges
+   ```
+
+   Kiểm tra: SELECT được, DELETE bị từ chối – đúng thiết kế role.
+
+10. **Kiểm tra quyền của JGOODMAN (manager)**
+
+    ```sql
+    SQL> CONNECT jgoodman/newuser@localhost:1521/orclpdb1
+    -- đổi mật khẩu thành oracle_4U khi được hỏi
+    SQL> DELETE FROM hr.employees WHERE employee_id = 197;
+    1 row deleted.
+    SQL> ROLLBACK;
+    SQL> SELECT COUNT(*) FROM hr.employees;
+      COUNT(*)
+    ----------
+           107
+    ```
+
+    Kiểm tra: xóa được nhờ HRMANAGER; ROLLBACK giữ nguyên 107 dòng.
+
+11. **Kiểm tra IDLE_TIME**
+
+    Để không phải chờ 15 phút, tạm giảm xuống 1 phút:
+
+    ```sql
+    SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+    SQL> ALTER PROFILE hrprofile LIMIT IDLE_TIME 1;
+    ```
+
+    Mở terminal khác, đăng nhập RPANDYA (đổi mật khẩu lần đầu), để yên khoảng 2–3 phút rồi chạy:
+
+    ```sql
+    SQL> SELECT salary FROM hr.employees WHERE employee_id = 197;
+    ORA-02396: exceeded maximum idle time, please connect again
+    ```
+
+    Kiểm tra: session bị PMON đánh dấu `SNIPED` (xem `v$session.status` từ DBA1 trước khi RPANDYA chạy lệnh). Đặt lại: `ALTER PROFILE hrprofile LIMIT IDLE_TIME 15;`.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SELECT grantee, granted_role FROM dba_role_privs
+      WHERE grantee IN ('DHAMBY','RPANDYA','JGOODMAN') ORDER BY 1;
+SQL> SELECT username, profile, account_status FROM dba_users
+      WHERE username IN ('INVENTORY','DHAMBY','RPANDYA','JGOODMAN');
+```
+
+DHAMBY, RPANDYA có HRCLERK; JGOODMAN có HRMANAGER; cả ba dùng HRPROFILE, trạng thái `OPEN` sau khi đổi mật khẩu.
+
+**Câu hỏi của guide:** user không được cấp `CREATE SESSION` trực tiếp nhưng vẫn đăng nhập được – vì sao? Trong guide, EM Express tự cấp role `CONNECT` (chứa CREATE SESSION). Ở lab này ta cấp `CREATE SESSION` trong script.
+
+## Dọn dẹp
+
+**Giữ lại** INVENTORY, DHAMBY, RPANDYA, JGOODMAN, HRCLERK, HRMANAGER, HRPROFILE: Lab 07 dùng INVENTORY, Lab 11 dùng DHAMBY. Khi học xong toàn bộ, xóa bằng:
+
+```sql
+SQL> DROP USER dhamby CASCADE;
+SQL> DROP USER rpandya CASCADE;
+SQL> DROP USER jgoodman CASCADE;
+SQL> DROP ROLE hrmanager;
+SQL> DROP ROLE hrclerk;
+SQL> DROP PROFILE hrprofile CASCADE;
+SQL> DROP USER inventory CASCADE;
+```
+
+```bash
+$ rm -f /home/oracle/P6script.sql
+```
+
+## Câu hỏi suy ngẫm
+
+- Vì sao gán quyền qua role thay vì cấp trực tiếp cho từng user? Quyền qua role có dùng được trong stored procedure definer's rights không?
+- Khác biệt giữa `PASSWORD EXPIRE` và `ACCOUNT LOCK`?
+- Trong CDB, role `HRCLERK` này là local role. Muốn một role dùng chung mọi PDB bạn phải tạo thế nào?

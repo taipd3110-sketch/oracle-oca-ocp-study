@@ -1,0 +1,200 @@
+---
+title: ASM và Grid Infrastructure
+description: Kiến trúc Oracle Grid Infrastructure 19c và Automatic Storage Management, chuẩn bị disk, cài đặt silent trên Oracle Linux 8, kiểm tra và vận hành.
+sidebar:
+  order: 3
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+## Định nghĩa và khi nào dùng
+
+**Oracle Grid Infrastructure (GI)** là bộ phần mềm gồm **Oracle Clusterware** (quản lý tài nguyên, tự khởi động lại, cluster membership) và **Oracle ASM** (Automatic Storage Management, volume manager và file system chuyên cho file database). GI có hai dạng:
+- **Grid cho standalone server** = [Oracle Restart](/architectures/oracle-restart/): một máy, ASM + tự khởi động lại.
+- **Grid cho cluster**: nền của [RAC](/architectures/rac/).
+
+**ASM** gom nhiều disk thành **diskgroup**, tự stripe dữ liệu đều trên các disk và (tùy chọn) mirror giữa các **failure group**. Database lưu file bằng tên dạng `+DATA/ORCL/DATAFILE/users.123.456789`.
+
+Dùng khi: cần RAC hoặc Oracle Restart; muốn bỏ LVM/filesystem cho file DB; cần thêm/bớt disk online với rebalance tự động.
+
+## Thành phần
+
+| Thành phần | Vai trò |
+| --- | --- |
+| ASM instance (`+ASM`) | Instance đặc biệt quản lý metadata diskgroup; không mount database |
+| Diskgroup | Tập disk; redundancy `EXTERNAL` (không mirror), `NORMAL` (2 bản), `HIGH` (3 bản), `FLEX`, `EXTENDED` |
+| Failure group | Nhóm disk có thể hỏng cùng lúc (cùng controller/tủ đĩa); mirror luôn nằm ở failgroup khác |
+| Allocation unit (AU) | Đơn vị cấp phát, mặc định 1 MB; 4 MB phổ biến cho DB lớn |
+| ASM Filter Driver (AFD) / ASMLib / udev | Cách đánh dấu và cấp quyền disk cho ASM |
+| ACFS / ADVM | File system cụm trên ASM (cho file không phải DB, ví dụ GoldenGate trail) |
+| OHASD | Daemon gốc khởi động stack (`ohasd`) |
+| CRSD, CSSD, EVMD | Quản lý resource, membership/heartbeat, sự kiện |
+| OCR, OLR | Registry cấu hình cluster (OCR, chung) và cục bộ từng node (OLR) |
+| Voting disk | Quyết định node nào còn trong cluster khi mất liên lạc (split brain) |
+| GIMR | Grid Infrastructure Management Repository, tùy chọn từ 19c |
+
+## Sơ đồ
+
+```text
+     DB instance ORCL          DB instance ORCL2 (RAC)
+           |   (file I/O trực tiếp tới disk, ASM chỉ cấp "bản đồ" extent)
+           v
+     +-----------+            +-----------+
+     |  +ASM1    |  <------>  |  +ASM2    |   ASM instance mỗi node
+     +-----------+            +-----------+
+           |                        |
+   ===============================================  shared storage (SAN/iSCSI/NFS)
+   | Diskgroup DATA (NORMAL)        | Diskgroup FRA | Diskgroup OCRVOTE      |
+   |  FG1: disk1 disk2              |  disk5 disk6  |  disk7 disk8 disk9     |
+   |  FG2: disk3 disk4              |               |  (OCR + voting files)  |
+   ===============================================
+```
+
+Lưu ý: dữ liệu không đi qua ASM instance. DB instance đọc/ghi thẳng xuống disk; ASM chỉ quản lý metadata và rebalance.
+
+## Yêu cầu phần cứng và OS
+
+| Hạng mục | Yêu cầu 19c |
+| --- | --- |
+| RAM | Tối thiểu 8 GB cho Grid Infrastructure |
+| Swap | Như single instance (tối đa 16 GB) |
+| Grid home | ~12 GB, đặt ngoài `ORACLE_BASE` của user grid, owner `root` sau cài |
+| `/tmp` | 1 GB |
+| Disk OCR/voting | Diskgroup riêng: EXTERNAL 1 disk, NORMAL 3 disk, HIGH 5 disk (mỗi disk vài GB nếu không dùng GIMR) |
+| Disk data | LUN cùng kích thước và cùng hiệu năng trong một diskgroup |
+| User/group | `grid` thuộc `oinstall, asmadmin, asmdba, asmoper`; `oracle` thuộc `asmdba` |
+| OS | OL8 với RU 19.7+, preinstall RPM, `chrony` đồng bộ giờ |
+
+## Các bước cài đặt (Grid cho standalone hoặc cluster)
+
+<Steps>
+
+1. **Tạo user và group** (root). Preinstall RPM chỉ tạo user `oracle`.
+
+   ```bash
+   dnf install -y oracle-database-preinstall-19c
+   groupadd -g 54327 asmdba; groupadd -g 54328 asmoper; groupadd -g 54329 asmadmin
+   useradd -u 54331 -g oinstall -G dba,asmdba,asmoper,asmadmin,racdba grid
+   usermod -a -G asmdba oracle
+   mkdir -p /u01/app/19.0.0/grid /u01/app/grid /u01/app/oraInventory
+   chown -R grid:oinstall /u01/app/19.0.0 /u01/app/grid /u01/app/oraInventory
+   chmod -R 775 /u01
+   ```
+
+2. **Chuẩn bị disk cho ASM** (root). Khuyến nghị 19c là ASM Filter Driver; cách đơn giản dễ hiểu là udev.
+
+   ```bash
+   # Ví dụ udev: đặt owner/quyền theo WWID của disk
+   cat > /etc/udev/rules.d/99-oracle-asm.rules <<'EOF'
+   KERNEL=="sd?1", SUBSYSTEM=="block", PROGRAM=="/usr/lib/udev/scsi_id -g -u -d /dev/$parent", RESULT=="<WWID_DISK1>", SYMLINK+="oracleasm/DATA01", OWNER="grid", GROUP="asmadmin", MODE="0660"
+   EOF
+   udevadm control --reload-rules && udevadm trigger
+   ls -l /dev/oracleasm/
+   ```
+
+   Với AFD: sau khi giải nén Grid home, dùng `asmcmd afd_label DATA01 /dev/sdb1 --init` (chạy bằng root, đặt `ORACLE_HOME` và `ORACLE_BASE` tạm).
+
+3. **Giải nén Grid** (grid) thẳng vào Grid home, cập nhật OPatch.
+
+   ```bash
+   cd /u01/app/19.0.0/grid
+   unzip -q /stage/LINUX.X64_193000_grid_home.zip
+   rm -rf OPatch && unzip -q /stage/p6880880_190000_Linux-x86-64.zip
+   # cài gói cvuqdisk (root)
+   sudo dnf install -y /u01/app/19.0.0/grid/cv/rpm/cvuqdisk-*.rpm
+   ```
+
+4. **Chạy gridSetup silent** (grid). `oracle.install.option` = `HA_CONFIG` (Oracle Restart) hoặc `CRS_CONFIG` (cluster). Ví dụ Oracle Restart với diskgroup DATA:
+
+   ```bash
+   export CV_ASSUME_DISTID=OEL7.8          # nếu không dùng -applyRU
+   ./gridSetup.sh -silent -applyRU /stage/<RU_patch_dir> \
+     oracle.install.option=HA_CONFIG \
+     INVENTORY_LOCATION=/u01/app/oraInventory \
+     ORACLE_BASE=/u01/app/grid \
+     oracle.install.asm.OSDBA=asmdba \
+     oracle.install.asm.OSOPER=asmoper \
+     oracle.install.asm.OSASM=asmadmin \
+     oracle.install.asm.SYSASMPassword='Str0ng#Pass' \
+     oracle.install.asm.monitorPassword='Str0ng#Pass' \
+     oracle.install.asm.diskGroup.name=DATA \
+     oracle.install.asm.diskGroup.redundancy=EXTERNAL \
+     oracle.install.asm.diskGroup.AUSize=4 \
+     oracle.install.asm.diskGroup.disks=/dev/oracleasm/DATA01 \
+     oracle.install.asm.diskGroup.diskDiscoveryString='/dev/oracleasm/*'
+   ```
+
+   Mẫu đầy đủ: `install/response/gridsetup.rsp`. Khóa cho cluster xem trang [RAC](/architectures/rac/).
+
+5. **Chạy root script** (root) theo thông báo. Với cluster: chạy lần lượt từng node, node 1 xong mới tới node 2.
+
+   ```bash
+   /u01/app/oraInventory/orainstRoot.sh
+   /u01/app/19.0.0/grid/root.sh
+   ```
+
+6. **Chạy config tools** (grid) nếu installer yêu cầu.
+
+   ```bash
+   /u01/app/19.0.0/grid/gridSetup.sh -executeConfigTools -silent -responseFile /path/grid.rsp
+   ```
+
+7. **Tạo thêm diskgroup** cho FRA (grid).
+
+   ```bash
+   asmca -silent -createDiskGroup -diskGroupName FRA -diskList /dev/oracleasm/FRA01 \
+     -redundancy EXTERNAL -au_size 4 -compatible.asm 19.0.0.0.0 -compatible.rdbms 19.0.0.0.0
+   ```
+
+   Hoặc SQL: `CREATE DISKGROUP fra EXTERNAL REDUNDANCY DISK '/dev/oracleasm/FRA01';` trên instance ASM.
+
+</Steps>
+
+<Aside type="caution">
+Không đặt `compatible.rdbms` cao hơn phiên bản database thấp nhất sẽ dùng diskgroup. Thuộc tính `compatible.*` chỉ tăng được, không hạ được.
+</Aside>
+
+## Kiểm tra sau cài đặt
+
+```bash
+crsctl check has                 # Oracle Restart
+crsctl check cluster -all        # cluster
+crsctl stat res -t
+asmcmd lsdg
+srvctl status asm
+srvctl config asm
+```
+
+```sql
+-- sqlplus / as sysasm
+SELECT name, state, type, total_mb, free_mb, usable_file_mb FROM v$asm_diskgroup;
+SELECT path, header_status, mode_status FROM v$asm_disk;
+SHOW PARAMETER asm_diskstring
+```
+
+## Lỗi thường gặp
+
+| Lỗi | Nguyên nhân | Cách xử lý |
+| --- | --- | --- |
+| Installer không thấy disk | Sai quyền, sai `diskDiscoveryString` | `ls -l` owner `grid:asmadmin` mode 660, kiểm tra chuỗi discovery |
+| `ORA-15018` / `ORA-15031` khi tạo diskgroup | Disk đã có header ASM cũ (`FORMER`/`MEMBER`) | Xóa header bằng `dd if=/dev/zero of=/dev/sdX1 bs=1M count=100` (chắc chắn đúng disk) |
+| `ORA-15032` + `ORA-15041: diskgroup space exhausted` | Diskgroup đầy | Thêm disk, xóa file thừa, kiểm tra `USABLE_FILE_MB` |
+| `root.sh` lỗi `CLSRSC-...` | Thiếu gói, hostname không resolve, firewall | Đọc log trong `$ORACLE_BASE/crsdata/<host>/crsconfig/`, sửa rồi chạy lại `root.sh` |
+| Disk mất sau reboot | udev rule sai hoặc không theo WWID | Dùng WWID/AFD, không dựa vào tên `/dev/sdX` |
+| DB không ghi được vào ASM | User `oracle` thiếu group `asmdba` | `usermod -a -G asmdba oracle`, relink nếu cần |
+
+## Lệnh vận hành
+
+| Việc | Lệnh |
+| --- | --- |
+| Trạng thái diskgroup | `asmcmd lsdg` |
+| Thêm disk | `ALTER DISKGROUP data ADD DISK '/dev/oracleasm/DATA05' REBALANCE POWER 8;` |
+| Theo dõi rebalance | `SELECT * FROM v$asm_operation;` |
+| Resource cluster | `crsctl stat res -t` |
+| OCR/voting | `ocrcheck`, `crsctl query css votedisk` |
+| Chi tiết | [Sổ tay ASM và Grid](/commands/asm-grid/) |
+
+## Tham khảo
+
+- [Grid Infrastructure Installation and Upgrade Guide for Linux 19c](https://docs.oracle.com/en/database/oracle/oracle-database/19/cwlin/)
+- [Automatic Storage Management Administrator's Guide 19c](https://docs.oracle.com/en/database/oracle/oracle-database/19/ostmg/)

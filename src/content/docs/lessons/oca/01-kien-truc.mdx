@@ -1,0 +1,247 @@
+---
+title: "Ngày 1 · Kiến trúc Oracle Database"
+description: Hiểu instance, SGA/PGA, background process, các file vật lý và mô hình CDB/PDB để đọc được mọi câu hỏi kiến trúc trong 1Z0-082.
+sidebar:
+  order: 1
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Phân biệt được **instance** (bộ nhớ + process) với **database** (tập file trên đĩa).
+- Kể tên và nêu vai trò của các vùng trong SGA và PGA.
+- Giải thích được DBWn, LGWR, CKPT, SMON, PMON, ARCn, LREG làm gì và khi nào chạy.
+- Mô tả đường đi của một câu `SELECT`, một câu `UPDATE` và một lệnh `COMMIT`.
+- Nắm cấu trúc multitenant: CDB$ROOT, PDB$SEED, PDB và những gì được chia sẻ giữa chúng.
+
+## Khái niệm chính
+
+### Oracle Database server = instance + database
+
+**Database** là tập file vật lý lưu dữ liệu: datafile, control file, online redo log file. **Instance** là phần chạy trong bộ nhớ: vùng nhớ dùng chung **SGA** (System Global Area) cộng các **background process**. Một instance chỉ mở (mount) một database tại một thời điểm; một database có thể được nhiều instance mở cùng lúc trong RAC (Real Application Clusters).
+
+Instance có thể tồn tại mà không có database được mở (trạng thái NOMOUNT, xem Ngày 3). Ngược lại, file database vẫn nằm trên đĩa dù instance đã tắt.
+
+### Kết nối và phiên làm việc
+
+- **User process** (client process): chương trình phía người dùng, ví dụ SQL*Plus, SQL Developer, ứng dụng Java.
+- **Server process**: process phía server làm việc thay cho client: parse SQL, đọc block, trả kết quả.
+- **Connection** là đường truyền giữa user process và instance; **session** là trạng thái đăng nhập cụ thể của một user trong instance. Một connection có thể có nhiều session (ví dụ khi dùng connection pooling), và một user có thể mở nhiều session cùng lúc.
+
+Ở chế độ **dedicated server** (mặc định) mỗi session có một server process riêng. Ở chế độ **shared server** nhiều session dùng chung một nhóm server process thông qua dispatcher (Ngày 4).
+
+### SGA: vùng nhớ dùng chung
+
+| Thành phần | Chứa gì | Ghi chú thi |
+|---|---|---|
+| Database buffer cache | Bản sao các data block đọc từ datafile | Có các pool DEFAULT, KEEP, RECYCLE và cache cho block size khác chuẩn (`DB_nK_CACHE_SIZE`) |
+| Shared pool | Library cache (SQL, execution plan, PL/SQL), data dictionary cache, server result cache | Hard parse tốn shared pool; câu SQL giống hệt nhau dùng lại cursor |
+| Redo log buffer | Redo entry mô tả thay đổi, chờ LGWR ghi xuống đĩa | Vòng tròn (circular buffer), kích thước nhỏ |
+| Large pool | Bộ nhớ cho shared server (UGA), RMAN I/O buffer, parallel query | Tùy chọn nhưng nên có |
+| Java pool | Code và dữ liệu Java trong JVM của database | |
+| Streams pool | Oracle Streams, GoldenGate integrated capture, Data Pump | Data Pump dùng streams pool |
+| Fixed SGA | Thông tin nội bộ về trạng thái database và instance | Không chỉnh được |
+| In-Memory Area | Column store dạng cột (tính năng Database In-Memory) | Bật bằng `INMEMORY_SIZE` |
+
+Quản lý kích thước SGA:
+
+- **AMM** (Automatic Memory Management): đặt `MEMORY_TARGET`, Oracle tự chia giữa SGA và PGA.
+- **ASMM** (Automatic Shared Memory Management): đặt `SGA_TARGET`, Oracle tự chia các thành phần trong SGA; PGA quản lý riêng bằng `PGA_AGGREGATE_TARGET`.
+- Thủ công: đặt riêng `SHARED_POOL_SIZE`, `DB_CACHE_SIZE`… Khi dùng ASMM, giá trị đặt cho từng thành phần được hiểu là **mức tối thiểu**.
+
+Bộ nhớ SGA được cấp phát theo đơn vị **granule** (4 MB, 16 MB… tùy kích thước SGA).
+
+### PGA: vùng nhớ riêng của mỗi server process
+
+PGA (Program Global Area) không chia sẻ. Gồm:
+
+- **Private SQL area**: giá trị bind, trạng thái thực thi của cursor.
+- **SQL work area**: vùng sort, hash join, bitmap merge. Thiếu vùng này thì Oracle phải ghi ra temporary tablespace.
+- **Session memory**: biến session, thông tin đăng nhập.
+
+Ở shared server, phần session (UGA, User Global Area) nằm trong SGA (large pool nếu có) để server process nào cũng phục vụ được session đó.
+
+Tham số: `PGA_AGGREGATE_TARGET` (mục tiêu mềm) và `PGA_AGGREGATE_LIMIT` (giới hạn cứng, có từ 12c; vượt thì Oracle hủy call hoặc kết thúc session dùng nhiều PGA nhất).
+
+### Background process quan trọng
+
+| Process | Vai trò | Khi nào hoạt động |
+|---|---|---|
+| **DBWn** (Database Writer) | Ghi dirty buffer từ buffer cache xuống datafile | Khi có checkpoint, khi thiếu buffer trống, khi tablespace offline/read only/begin backup… Không ghi khi commit |
+| **LGWR** (Log Writer) | Ghi redo log buffer xuống online redo log | Khi user commit, mỗi 3 giây, khi buffer đầy 1/3 hoặc có 1 MB redo, trước khi DBWn ghi một dirty buffer |
+| **CKPT** (Checkpoint) | Cập nhật header của datafile và control file với thông tin checkpoint, báo DBWn ghi | Khi checkpoint xảy ra. CKPT **không** tự ghi data block |
+| **SMON** (System Monitor) | Instance recovery khi startup, dọn temporary segment không dùng | Khi mở database sau crash; định kỳ |
+| **PMON** (Process Monitor) | Phát hiện process chết, giải phóng tài nguyên, rollback transaction dở dang | Định kỳ. Từ 12c một phần việc dọn dẹp do CLMN và các CLnn đảm nhận |
+| **LREG** (Listener Registration) | Đăng ký service của instance với listener | Từ 12c (11g do PMON làm) |
+| **ARCn** (Archiver) | Sao chép online redo log đã đầy sang archived log | Chỉ khi database ở ARCHIVELOG mode |
+| **RECO** | Giải quyết distributed transaction bị treo | Khi có transaction phân tán lỗi |
+| **MMON / MMNL** | Thu thập snapshot AWR, phát cảnh báo ngưỡng (alert) | Định kỳ |
+
+<Aside type="caution" title="Bẫy thường gặp">
+COMMIT không làm DBWn ghi datafile. COMMIT chỉ bắt LGWR ghi redo xuống online redo log; khi LGWR ghi xong, Oracle báo commit thành công. Dữ liệu trong datafile có thể được ghi muộn hơn nhiều (cơ chế "fast commit").
+</Aside>
+
+### File vật lý
+
+| File | Vai trò | Bắt buộc |
+|---|---|---|
+| **Control file** | Lưu tên database, vị trí datafile và redo log, SCN checkpoint, thông tin backup RMAN | Có; nên multiplex ít nhất 2 bản trên đĩa khác nhau |
+| **Datafile** | Chứa dữ liệu bảng, index, undo… | Có |
+| **Online redo log** | Ghi mọi thay đổi để phục hồi; tổ chức theo group, mỗi group có một hoặc nhiều member | Có, tối thiểu 2 group |
+| Parameter file (pfile/spfile) | Tham số khởi động instance | Cần để khởi động |
+| Password file | Xác thực user có quyền SYSDBA, SYSOPER… từ xa | Cần cho kết nối quản trị từ xa |
+| Archived redo log | Bản sao redo log đã đầy | Khi ở ARCHIVELOG mode |
+| Alert log, trace file | Nhật ký và file chẩn đoán trong ADR | Tự sinh |
+| Backup file | Backup set, image copy | Tùy chọn |
+
+Chỉ control file, datafile và online redo log được tính là **file của database**; các file còn lại là file hỗ trợ.
+
+### Cấu trúc logic và vật lý
+
+```text title="Quan hệ logic - vật lý"
+LOGIC                               VẬT LÝ
+Database
+ └─ Tablespace  ─────────────────── 1..n Datafile
+     └─ Segment (bảng, index, undo…)
+         └─ Extent (dãy block liên tiếp, nằm trong 1 datafile)
+             └─ Oracle data block ── 1..n OS block
+```
+
+Một tablespace có thể có nhiều datafile, nhưng một datafile chỉ thuộc một tablespace. Một segment có thể trải trên nhiều datafile của cùng tablespace, còn một extent thì nằm trọn trong một datafile. Chi tiết ở Ngày 6.
+
+### Đường đi của câu lệnh SQL
+
+**SELECT**: server process parse câu lệnh (soft parse nếu cursor đã có trong library cache, ngược lại hard parse), tìm block trong buffer cache; nếu không có thì đọc từ datafile vào buffer cache rồi trả kết quả cho client.
+
+**UPDATE**:
+
+1. Server process đọc block cần sửa vào buffer cache (nếu chưa có).
+2. Lấy row lock, ghi giá trị cũ vào **undo segment** (cũng là một block trong buffer cache).
+3. Sinh **redo** cho cả thay đổi dữ liệu và thay đổi undo, đặt vào redo log buffer.
+4. Sửa block dữ liệu trong buffer cache, block trở thành "dirty".
+
+**COMMIT**: server process gán SCN (System Change Number) cho transaction, LGWR ghi redo trong buffer xuống online redo log, sau đó báo commit thành công, lock được nhả. DBWn ghi block dirty xuống datafile khi nào cần.
+
+### Multitenant: CDB và PDB
+
+Từ 12c, một **CDB** (Container Database) chứa:
+
+- **CDB$ROOT**: metadata dùng chung, các common user.
+- **PDB$SEED**: mẫu read-only để tạo PDB mới.
+- **PDB** (Pluggable Database): database "con" của ứng dụng, có user, tablespace riêng, có thể unplug/plug sang CDB khác.
+
+Toàn bộ CDB dùng **một instance**: một SGA, một bộ background process, một bộ control file và online redo log. Mỗi PDB có SYSTEM, SYSAUX, datafile riêng; từ 12.2 mặc định mỗi PDB có undo tablespace riêng (**local undo**). Temporary tablespace có thể dùng chung hoặc riêng.
+
+Trong 19c, kiến trúc non-CDB vẫn được hỗ trợ nhưng đã **deprecated** (bị bỏ hẳn từ 21c). Không cần license Multitenant, 19c cho phép tối đa **3 PDB do người dùng tạo** trong một CDB.
+
+## Sơ đồ tổng quát
+
+```text title="Instance và database"
+            +---------------------- INSTANCE ----------------------+
+            |  SGA: [Shared pool][Buffer cache][Redo log buffer]   |
+ client --> |       [Large pool][Java pool][Streams pool]          |
+ (user      |  Background: DBWn LGWR CKPT SMON PMON LREG ARCn MMON  |
+  process)  +---------|---------|---------|----------------------+
+    |                 v         v         v
+  server         Datafiles  Online redo  Control files   (DATABASE)
+  process (PGA)               logs
+```
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Xem tổng SGA | `SHOW SGA`, `V$SGA` |
+| Chi tiết từng vùng SGA | `V$SGAINFO`, `V$SGA_DYNAMIC_COMPONENTS` |
+| Thống kê PGA | `V$PGASTAT` |
+| Background process đang chạy | `V$BGPROCESS` (lọc `PADDR <> '00'`), `V$PROCESS` |
+| Session | `V$SESSION` |
+| File của database | `V$DATAFILE`, `V$CONTROLFILE`, `V$LOGFILE`, `V$LOG` |
+| Container hiện tại và danh sách PDB | `SHOW CON_NAME`, `SHOW PDBS`, `V$CONTAINERS`, `CDB_PDBS` |
+
+```sql title="Xem SGA và background process"
+SQL> SHOW SGA
+Total System Global Area 1610610776 bytes
+Fixed Size                  9135192 bytes
+Variable Size             419430400 bytes
+Database Buffers         1174405120 bytes
+Redo Buffers                7639040 bytes
+
+SQL> SELECT name, description FROM v$bgprocess
+  2  WHERE paddr <> '00' AND name IN ('DBW0','LGWR','CKPT','SMON','PMON','LREG');
+
+NAME  DESCRIPTION
+----- ------------------------------
+PMON  process cleanup
+LREG  Listener Registration
+DBW0  db writer process 0
+LGWR  Redo etc.
+CKPT  checkpoint
+SMON  System Monitor Process
+```
+
+```sql title="Các file của database"
+SELECT name FROM v$controlfile;
+SELECT group#, member FROM v$logfile ORDER BY group#;
+SELECT file#, name, bytes/1024/1024 AS mb FROM v$datafile;
+```
+
+```sql title="Đang ở container nào?"
+SQL> SHOW CON_NAME
+CON_NAME
+------------------------------
+CDB$ROOT
+
+SQL> SHOW PDBS
+    CON_ID CON_NAME     OPEN MODE  RESTRICTED
+---------- ------------ ---------- ----------
+         2 PDB$SEED     READ ONLY  NO
+         3 ORCLPDB      READ WRITE NO
+```
+
+## Điểm hay ra thi
+
+- Instance = SGA + background process. PGA **không** thuộc SGA.
+- LGWR ghi khi commit, mỗi 3 giây, khi redo log buffer đầy 1/3 hoặc có 1 MB, và **trước** khi DBWn ghi một block dirty (write-ahead logging).
+- DBWn **không** ghi khi commit. CKPT **không** ghi data block, chỉ cập nhật header và báo DBWn.
+- SMON làm instance recovery; PMON dọn process chết; từ 12c LREG đăng ký service với listener.
+- Library cache và data dictionary cache nằm trong **shared pool**; session memory của dedicated server nằm trong **PGA**; UGA của shared server nằm trong **SGA**.
+- Large pool dùng cho shared server, RMAN, parallel execution; không dùng để cache SQL.
+- Một datafile chỉ thuộc một tablespace; một extent nằm trong một datafile; segment có thể trải nhiều datafile.
+- Trong CDB, các PDB dùng chung instance, control file và online redo log; mỗi PDB có SYSTEM/SYSAUX riêng.
+- Alert log, parameter file, password file **không** phải file database theo nghĩa hẹp.
+
+## Khác biệt 12c → 19c
+
+- 12.1: undo chỉ dùng chung ở root (shared undo). Từ 12.2: local undo, mặc định khi tạo CDB bằng DBCA.
+- Từ 19c: không cần license Multitenant cho tối đa 3 user PDB (12c chỉ cho 1 PDB, gọi là single-tenant).
+- Non-CDB deprecated từ 12.1.0.2, vẫn dùng được trong 19c; desupport ở 21c.
+- 12c bổ sung `PGA_AGGREGATE_LIMIT`, process LREG, các process dọn dẹp CLMN/CLnn.
+
+## Tự kiểm tra
+
+1. Một user vừa COMMIT. Liệt kê theo thứ tự các thao tác mà Oracle bắt buộc phải hoàn thành trước khi trả "Commit complete".
+2. Vì sao session memory nằm ở PGA khi dùng dedicated server nhưng nằm ở SGA khi dùng shared server?
+3. Kể ba tình huống làm DBWn ghi dirty buffer xuống datafile.
+4. Trong một CDB có 3 PDB, có bao nhiêu bộ control file và bao nhiêu SGA?
+5. Process nào chịu trách nhiệm instance recovery, process nào rollback transaction của một session bị ngắt đột ngột?
+
+<details>
+<summary>Đáp án</summary>
+
+1. Gán SCN cho transaction, đặt commit record vào redo log buffer, LGWR ghi toàn bộ redo liên quan xuống online redo log. Datafile không cần được ghi.
+2. Ở shared server, các call của một session có thể được nhiều shared server process khác nhau xử lý, nên trạng thái session (UGA) phải nằm ở vùng nhớ dùng chung.
+3. Có checkpoint; server process không tìm được buffer trống; tablespace chuyển offline, read only hoặc begin backup; drop/truncate bảng (ghi trước các block dirty của đối tượng đó).
+4. Một bộ control file (có thể multiplex) và một SGA, vì CDB chỉ có một instance (không tính RAC).
+5. SMON làm instance recovery khi mở database. PMON (cùng các process dọn dẹp từ 12c) phát hiện process chết và rollback transaction dở dang.
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-02-kien-truc/](/labs/lab-02-kien-truc/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=instance](/luyen-thi/?exam=1z0-082&topic=instance)
+- Oracle 19c Database Concepts, phần "Oracle Instance Architecture", "Memory Architecture", "Process Architecture": [docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/](https://docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/)
+- Multitenant Administrator's Guide 19c: [docs.oracle.com/en/database/oracle/oracle-database/19/multi/](https://docs.oracle.com/en/database/oracle/oracle-database/19/multi/)

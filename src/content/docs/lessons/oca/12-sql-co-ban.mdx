@@ -1,0 +1,323 @@
+---
+title: "Ngày 12 · SQL cho DBA"
+description: Ôn nhanh phần SQL của 1Z0-082 - SELECT, hàm, JOIN, subquery, set operator, DML, DDL, transaction và các đối tượng schema - kèm các bẫy hay gặp.
+sidebar:
+  order: 12
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Viết câu SELECT có lọc, sắp xếp, giới hạn số hàng, biến thay thế.
+- Dùng đúng hàm một hàng, hàm chuyển đổi, hàm nhóm và xử lý NULL.
+- Viết JOIN theo cú pháp ANSI và Oracle, subquery, set operator.
+- Nắm quy tắc DML, transaction, DDL và các đối tượng: bảng, constraint, view, sequence, synonym, index.
+
+Phần SQL chiếm một phần đáng kể trong 1Z0-082. Bài này tập trung vào các quy tắc dễ bị bẫy; nếu cần học SQL từ đầu, xem thêm tài liệu của đề 1Z0-071.
+
+## Khái niệm chính
+
+### SELECT, lọc và sắp xếp
+
+Thứ tự viết: `SELECT → FROM → WHERE → GROUP BY → HAVING → ORDER BY → OFFSET/FETCH`. Thứ tự Oracle xử lý logic: `FROM → WHERE → GROUP BY → HAVING → SELECT → ORDER BY`. Vì vậy **alias cột dùng được trong ORDER BY nhưng không dùng được trong WHERE**.
+
+```sql title="Lọc, sắp xếp, giới hạn"
+SELECT employee_id, last_name, salary * 12 AS "Annual Salary", commission_pct
+FROM   hr.employees
+WHERE  department_id IN (50, 80)
+AND    hire_date BETWEEN DATE '2005-01-01' AND DATE '2007-12-31'   -- bao gồm cả hai đầu
+AND    last_name LIKE '\_%' ESCAPE '\'                              -- bắt đầu bằng dấu gạch dưới
+AND    commission_pct IS NULL                                       -- không dùng = NULL
+ORDER  BY "Annual Salary" DESC, 2
+OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY;                              -- 12c
+```
+
+- `LIKE`: `%` là 0 hoặc nhiều ký tự, `_` là đúng một ký tự.
+- `NOT IN` với danh sách có NULL luôn trả về **không hàng nào** (vì so sánh với NULL là UNKNOWN).
+- Thứ tự ưu tiên toán tử logic: `NOT` → `AND` → `OR`. Dùng ngoặc khi trộn AND/OR.
+- `ORDER BY` mặc định ASC; NULL được coi là **lớn nhất** (cuối danh sách khi ASC, đầu khi DESC). Đổi bằng `NULLS FIRST`/`NULLS LAST`.
+- `FETCH FIRST n ROWS WITH TIES` lấy thêm các hàng bằng giá trị với hàng cuối (cần ORDER BY); `FETCH FIRST 10 PERCENT ROWS ONLY`.
+- `DISTINCT` áp dụng cho **toàn bộ** tổ hợp cột trong SELECT.
+- Toán tử nối chuỗi là hai dấu sổ đứng, ví dụ `first_name || ' ' || last_name`. Nối với NULL thì NULL bị coi là chuỗi rỗng.
+- Biểu thức số học có NULL cho kết quả NULL.
+- Chuỗi chứa dấu nháy đơn: nhân đôi (`'O''Neil'`) hoặc dùng toán tử q (`q'[O'Neil]'`).
+
+**Biến thay thế** (SQL*Plus/SQL Developer): `&dept` hỏi mỗi lần dùng; `&&dept` hỏi một lần và giữ giá trị cho cả session (tới khi `UNDEFINE`); `DEFINE dept = 50` đặt trước; `SET VERIFY OFF` ẩn dòng old/new.
+
+### Hàm một hàng
+
+| Nhóm | Hàm | Ví dụ và kết quả |
+|---|---|---|
+| Ký tự | `UPPER`, `LOWER`, `INITCAP` | `INITCAP('oracle dba')` → `Oracle Dba` |
+| | `CONCAT` (chỉ 2 đối số), `SUBSTR`, `LENGTH`, `INSTR` | `SUBSTR('ORACLE', -3, 2)` → `CL`; `INSTR('ORACLE','A')` → 3 |
+| | `LPAD`, `RPAD`, `TRIM`, `LTRIM`, `RTRIM`, `REPLACE` | `LPAD('7', 3, '0')` → `007`; `TRIM('x' FROM 'xxAxx')` → `A` |
+| Số | `ROUND`, `TRUNC`, `MOD`, `CEIL`, `FLOOR` | `ROUND(45.926, -1)` → 50; `TRUNC(45.926, 1)` → 45.9; `MOD(10, 3)` → 1 |
+| Ngày | `SYSDATE`, `ADD_MONTHS`, `MONTHS_BETWEEN`, `NEXT_DAY`, `LAST_DAY`, `ROUND`, `TRUNC`, `EXTRACT` | `LAST_DAY(DATE '2024-02-10')` → 29-FEB-2024 |
+| Chuyển đổi | `TO_CHAR`, `TO_DATE`, `TO_NUMBER`, `CAST` | `TO_CHAR(SYSDATE, 'DD/MM/YYYY HH24:MI')`; `TO_CHAR(1234.5, '$9,999.00')` |
+| NULL | `NVL`, `NVL2`, `NULLIF`, `COALESCE` | `NVL2(comm, 'Có', 'Không')`; `NULLIF(a, b)` trả NULL nếu a = b |
+| Điều kiện | `CASE`, `DECODE` | Xem ví dụ dưới |
+
+Số học trên DATE: `date + n` cộng n ngày; `date1 - date2` ra số ngày; `date + 1/24` cộng một giờ. Không cộng được hai DATE. `SYSDATE` lấy giờ hệ điều hành của server; `CURRENT_DATE` theo múi giờ session.
+
+Chuyển đổi ngầm định: Oracle tự chuyển VARCHAR2 ↔ NUMBER/DATE khi có thể, nhưng nên dùng hàm tường minh. `TO_NUMBER` lỗi ORA-01722 nếu chuỗi không phải số. Mô hình định dạng `fm` bỏ khoảng trắng thừa: `TO_CHAR(hire_date, 'fmDD Month YYYY')`.
+
+```sql title="CASE và DECODE"
+SELECT last_name, salary,
+       CASE WHEN salary >= 15000 THEN 'Cao'
+            WHEN salary >= 8000  THEN 'Trung bình'
+            ELSE 'Thấp' END AS muc_luong,
+       DECODE(job_id, 'IT_PROG', 'Lập trình', 'SA_REP', 'Kinh doanh', 'Khác') AS nhom
+FROM hr.employees;
+```
+
+`COALESCE` trả giá trị không NULL đầu tiên trong danh sách; các đối số phải cùng nhóm kiểu dữ liệu. `NVL(a, b)` cần b chuyển được sang kiểu của a.
+
+### Hàm nhóm
+
+`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `LISTAGG`, `STDDEV`, `VARIANCE`.
+
+- Hàm nhóm **bỏ qua NULL**, trừ `COUNT(*)`. `COUNT(commission_pct)` chỉ đếm hàng có giá trị; `AVG(commission_pct)` chia cho số hàng không NULL. Muốn tính NULL là 0: `AVG(NVL(commission_pct, 0))`.
+- `COUNT(DISTINCT col)` đếm giá trị khác nhau, không tính NULL.
+- Cột không nằm trong hàm nhóm ở SELECT **phải** có trong GROUP BY (ngược lại không bắt buộc).
+- Điều kiện trên hàm nhóm đặt trong `HAVING`, không đặt trong `WHERE`.
+- Hàm nhóm lồng tối đa **hai** mức, ví dụ `MAX(AVG(salary))`, và khi đó bắt buộc có GROUP BY.
+
+```sql
+SELECT department_id, COUNT(*) so_nv, ROUND(AVG(salary)) luong_tb
+FROM hr.employees
+WHERE job_id <> 'AD_PRES'
+GROUP BY department_id
+HAVING COUNT(*) > 5
+ORDER BY luong_tb DESC;
+```
+
+### JOIN
+
+| Kiểu | Cú pháp ANSI | Ghi chú |
+|---|---|---|
+| Natural join | `FROM a NATURAL JOIN b` | Tự nối trên **mọi** cột cùng tên; không được dùng tiền tố bảng cho các cột đó |
+| USING | `FROM a JOIN b USING (dept_id)` | Cột trong USING không được có tiền tố bảng ở bất kỳ đâu trong câu |
+| ON | `FROM a JOIN b ON a.dept_id = b.dept_id` | Linh hoạt nhất, dùng được non-equijoin |
+| Outer join | `LEFT / RIGHT / FULL OUTER JOIN ... ON` | Giữ cả hàng không khớp ở bên tương ứng |
+| Cross join | `FROM a CROSS JOIN b` | Tích Descartes |
+| Self join | Cùng một bảng với hai alias | Ví dụ nhân viên và quản lý |
+
+```sql title="Các kiểu join"
+-- Nhân viên và phòng ban, giữ cả nhân viên chưa có phòng
+SELECT e.last_name, d.department_name
+FROM hr.employees e LEFT OUTER JOIN hr.departments d ON e.department_id = d.department_id;
+
+-- Cú pháp Oracle cũ tương đương: (+) đặt ở bên THIẾU dữ liệu
+SELECT e.last_name, d.department_name
+FROM hr.employees e, hr.departments d
+WHERE e.department_id = d.department_id(+);
+
+-- Self join và non-equijoin
+SELECT w.last_name nhan_vien, m.last_name quan_ly
+FROM hr.employees w JOIN hr.employees m ON w.manager_id = m.employee_id;
+
+SELECT e.last_name, e.salary, g.grade_level
+FROM hr.employees e JOIN hr.job_grades g ON e.salary BETWEEN g.lowest_sal AND g.highest_sal;
+```
+
+Cú pháp `(+)` không làm được full outer join (phải dùng ANSI `FULL OUTER JOIN`). Nối n bảng cần ít nhất n-1 điều kiện nối để tránh tích Descartes.
+
+### Subquery
+
+- **Single-row subquery** trả một hàng: dùng `=`, `>`, `<`… Nếu trả nhiều hàng sẽ lỗi ORA-01427.
+- **Multiple-row subquery**: dùng `IN`, `ANY`, `ALL`. `> ANY` nghĩa là lớn hơn giá trị nhỏ nhất; `> ALL` là lớn hơn giá trị lớn nhất; `= ANY` tương đương `IN`; `<> ALL` tương đương `NOT IN`.
+- Subquery trả về NULL (hoặc không hàng nào) với `=` thì câu ngoài không trả hàng nào.
+- **Correlated subquery** tham chiếu cột của câu ngoài, chạy lại cho mỗi hàng của câu ngoài.
+- `EXISTS`/`NOT EXISTS` kiểm tra có hàng hay không; `NOT EXISTS` an toàn với NULL hơn `NOT IN`.
+- **Scalar subquery** (trả đúng một giá trị) dùng được trong SELECT, WHERE, ORDER BY, CASE, VALUES của INSERT; **không** dùng trong GROUP BY.
+- Subquery trong mệnh đề FROM gọi là inline view.
+
+```sql title="Subquery"
+-- Nhân viên lương cao hơn trung bình phòng mình (correlated)
+SELECT last_name, salary, department_id
+FROM hr.employees o
+WHERE salary > (SELECT AVG(salary) FROM hr.employees i WHERE i.department_id = o.department_id);
+
+-- Phòng ban không có nhân viên
+SELECT d.department_name FROM hr.departments d
+WHERE NOT EXISTS (SELECT 1 FROM hr.employees e WHERE e.department_id = d.department_id);
+```
+
+### Set operator
+
+| Toán tử | Kết quả | Bỏ trùng |
+|---|---|---|
+| `UNION` | Hợp | Có |
+| `UNION ALL` | Hợp | Không (nhanh nhất) |
+| `INTERSECT` | Giao | Có |
+| `MINUS` | Có ở câu đầu, không có ở câu sau | Có |
+
+- Các câu phải có **cùng số cột** và kiểu dữ liệu **cùng nhóm** theo từng vị trí; độ dài có thể khác.
+- Tên cột kết quả lấy từ **câu SELECT đầu tiên**.
+- Chỉ có **một ORDER BY ở cuối**, dùng tên/alias của câu đầu hoặc số thứ tự cột.
+- Các toán tử có độ ưu tiên ngang nhau, xử lý từ trên xuống; dùng ngoặc để đổi thứ tự.
+- NULL được coi là bằng nhau khi loại trùng (khác với so sánh trong WHERE).
+
+### DML và transaction
+
+```sql title="DML"
+INSERT INTO hr.departments (department_id, department_name) VALUES (300, 'DBA Team');
+INSERT INTO hr.emp_archive SELECT * FROM hr.employees WHERE hire_date < DATE '2003-01-01';
+UPDATE hr.employees SET salary = salary * 1.1, commission_pct = NULL WHERE department_id = 60;
+DELETE FROM hr.job_history WHERE end_date < ADD_MONTHS(SYSDATE, -120);
+MERGE INTO hr.emp_copy c USING hr.employees e ON (c.employee_id = e.employee_id)
+  WHEN MATCHED THEN UPDATE SET c.salary = e.salary
+  WHEN NOT MATCHED THEN INSERT (employee_id, last_name, salary) VALUES (e.employee_id, e.last_name, e.salary);
+```
+
+- UPDATE/DELETE không có WHERE tác động **mọi hàng**.
+- INSERT liệt kê cột tường minh để không phụ thuộc thứ tự cột; cột không liệt kê nhận DEFAULT hoặc NULL.
+- `TRUNCATE` là **DDL**: không rollback được, không kích hoạt DELETE trigger, hạ HWM; không TRUNCATE được bảng cha đang được foreign key enabled tham chiếu (trừ `TRUNCATE ... CASCADE` với FK `ON DELETE CASCADE`, 12c).
+
+**Transaction** bắt đầu từ câu DML đầu tiên và kết thúc khi:
+
+- `COMMIT` hoặc `ROLLBACK`;
+- chạy một câu **DDL hoặc DCL** (GRANT, REVOKE): Oracle tự COMMIT trước và sau câu lệnh. Ngay cả khi DDL thất bại lúc thực thi (ví dụ bảng đã tồn tại), transaction trước đó đã được commit;
+- thoát SQL*Plus bình thường (commit) hoặc bị ngắt bất thường (rollback).
+
+```sql title="Savepoint"
+UPDATE accounts SET balance = balance - 100 WHERE id = 1;
+SAVEPOINT sp1;
+UPDATE accounts SET balance = balance + 100 WHERE id = 2;
+ROLLBACK TO SAVEPOINT sp1;   -- chỉ hủy câu thứ hai, transaction vẫn mở
+COMMIT;                      -- lưu câu thứ nhất
+```
+
+- **Statement-level rollback**: một câu lỗi chỉ hủy thay đổi của câu đó, không hủy cả transaction.
+- Trước khi COMMIT: chỉ session hiện tại thấy thay đổi; các hàng bị sửa bị khóa. Sau COMMIT: mọi session thấy, khóa được nhả, savepoint bị xóa.
+
+### DDL và đối tượng schema
+
+**Kiểu dữ liệu chính**: `VARCHAR2(n)` (bắt buộc độ dài, tối đa 4000 byte, hoặc 32767 khi `MAX_STRING_SIZE=EXTENDED`), `CHAR(n)` (độ dài cố định, đệm khoảng trắng), `NUMBER(p,s)`, `DATE` (gồm cả giờ phút giây), `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE`, `TIMESTAMP WITH LOCAL TIME ZONE`, `INTERVAL YEAR TO MONTH`, `INTERVAL DAY TO SECOND`, `CLOB`, `BLOB`, `RAW`, `ROWID`. `LONG` đã lỗi thời: tối đa một cột LONG mỗi bảng, không dùng được trong CTAS, không có trong GROUP BY/ORDER BY.
+
+**Quy tắc đặt tên**: bắt đầu bằng chữ cái, tối đa **128 byte** (từ 12.2; trước đó 30), gồm chữ, số, `_`, `$`, `#`; không trùng từ khóa (trừ khi đặt trong dấu nháy kép, khi đó phân biệt hoa thường).
+
+```sql title="Bảng và constraint"
+CREATE TABLE app.orders (
+  order_id    NUMBER GENERATED ALWAYS AS IDENTITY,            -- 12c identity column
+  customer_id NUMBER NOT NULL,                                 -- NOT NULL chỉ khai báo ở mức cột
+  order_date  DATE DEFAULT SYSDATE,
+  status      VARCHAR2(10) DEFAULT ON NULL 'NEW',              -- 12c: thay NULL bằng giá trị mặc định
+  amount      NUMBER(12,2) CONSTRAINT ord_amt_ck CHECK (amount >= 0),
+  CONSTRAINT ord_pk PRIMARY KEY (order_id),
+  CONSTRAINT ord_cust_fk FOREIGN KEY (customer_id)
+      REFERENCES app.customers (customer_id) ON DELETE CASCADE);
+
+ALTER TABLE app.orders ADD (note VARCHAR2(200));
+ALTER TABLE app.orders MODIFY (note VARCHAR2(500));
+ALTER TABLE app.orders SET UNUSED (note);          -- nhanh, không lấy lại được; sau đó DROP UNUSED COLUMNS
+ALTER TABLE app.orders DROP COLUMN status;
+ALTER TABLE app.orders READ ONLY;
+ALTER TABLE app.orders RENAME COLUMN amount TO total_amount;
+DROP TABLE app.orders;                             -- vào recycle bin
+FLASHBACK TABLE app.orders TO BEFORE DROP;
+DROP TABLE app.orders PURGE;                       -- xóa hẳn
+CREATE TABLE app.orders_bk AS SELECT * FROM app.orders WHERE 1 = 0;   -- CTAS chỉ copy cấu trúc
+```
+
+- Năm loại constraint: `NOT NULL`, `UNIQUE`, `PRIMARY KEY`, `FOREIGN KEY`, `CHECK`. PRIMARY KEY = UNIQUE + NOT NULL, mỗi bảng tối đa một.
+- UNIQUE cho phép nhiều hàng NULL.
+- PRIMARY KEY và UNIQUE tự tạo **unique index** nếu chưa có index phù hợp.
+- Foreign key: `ON DELETE CASCADE` xóa hàng con; `ON DELETE SET NULL` đặt NULL; mặc định không cho xóa cha khi còn con.
+- CHECK không dùng được `SYSDATE`, `USER`, sequence `CURRVAL/NEXTVAL`, cột giả `ROWNUM`, hay subquery.
+- CTAS chỉ sao chép constraint NOT NULL (tường minh), không sao chép PK, FK, UNIQUE, CHECK, index, DEFAULT.
+- Thêm cột NOT NULL vào bảng có dữ liệu cần có DEFAULT.
+- Bảng READ ONLY: không DML, không TRUNCATE; vẫn DROP được.
+
+**View**: câu SELECT được lưu tên. Simple view (một bảng, không hàm nhóm, không DISTINCT, không GROUP BY, không ROWNUM) thường cho DML qua view; DML qua view cũng phải thỏa constraint của bảng gốc (ví dụ cột NOT NULL không có trong view thì INSERT qua view lỗi). `WITH CHECK OPTION` chặn DML tạo ra hàng nằm ngoài điều kiện của view; `WITH READ ONLY` chặn mọi DML. `CREATE OR REPLACE VIEW` giữ nguyên các quyền đã cấp; `FORCE` tạo view dù bảng gốc chưa tồn tại.
+
+**Sequence**:
+
+```sql
+CREATE SEQUENCE app.ord_seq START WITH 1000 INCREMENT BY 1 CACHE 20 NOCYCLE;
+SELECT app.ord_seq.NEXTVAL FROM dual;   -- phải gọi NEXTVAL trong session trước khi dùng CURRVAL
+```
+
+Số sequence có thể bị **hổng (gap)** do rollback, instance crash (mất giá trị trong cache), hoặc dùng chung cho nhiều bảng. Không thể dùng NEXTVAL trong view có DISTINCT, GROUP BY, subquery, hay trong CHECK constraint. `DEFAULT ord_seq.NEXTVAL` cho cột được phép từ 12c.
+
+**Synonym**: tên thay thế cho đối tượng. Private synonym thuộc schema; public synonym (`CREATE PUBLIC SYNONYM`) dùng chung. Khi tên bị trùng, đối tượng/private synonym trong schema của bạn được ưu tiên trước public synonym. Synonym không cấp quyền: vẫn cần quyền trên đối tượng gốc.
+
+**Index**: B-tree (mặc định), bitmap (giá trị lặp nhiều, kho dữ liệu), function-based (`CREATE INDEX ... ON emp (UPPER(last_name))`), composite, unique. Từ 12c có thể tạo nhiều index trên cùng tập cột nếu khác loại/thuộc tính và chỉ một cái visible. `INVISIBLE` index được bảo trì nhưng optimizer bỏ qua (trừ khi `OPTIMIZER_USE_INVISIBLE_INDEXES=TRUE`). Drop bảng thì index của bảng bị drop theo.
+
+**Cột invisible** (12c): `ALTER TABLE t MODIFY (c INVISIBLE)`; không hiện trong `SELECT *` và `DESCRIBE`, nhưng truy vấn chỉ định tên vẫn thấy.
+
+<Aside type="tip" title="Data dictionary cho đối tượng schema">
+`USER_OBJECTS`, `USER_TABLES`, `USER_TAB_COLUMNS`, `USER_CONSTRAINTS` (`CONSTRAINT_TYPE`: P, U, R, C; NOT NULL hiển thị là C), `USER_CONS_COLUMNS`, `USER_INDEXES`, `USER_IND_COLUMNS`, `USER_VIEWS`, `USER_SEQUENCES`, `USER_SYNONYMS`, `USER_RECYCLEBIN`.
+</Aside>
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Xem cấu trúc bảng | `DESC hr.employees` |
+| Constraint của bảng | `USER_CONSTRAINTS`, `USER_CONS_COLUMNS` |
+| Index và cột | `USER_INDEXES`, `USER_IND_COLUMNS` |
+| Định nghĩa view | `USER_VIEWS.TEXT` |
+| Giá trị sequence | `USER_SEQUENCES.LAST_NUMBER` |
+| Recycle bin | `SHOW RECYCLEBIN`, `USER_RECYCLEBIN`, `PURGE RECYCLEBIN` |
+| Bảng giả một hàng | `DUAL` |
+
+```sql title="Ví dụ: constraint của bảng"
+SQL> SELECT constraint_name, constraint_type, search_condition_vc, r_constraint_name
+  2  FROM user_constraints WHERE table_name = 'ORDERS';
+
+CONSTRAINT_NAME C SEARCH_CONDITION_VC       R_CONSTRAINT_NAME
+--------------- - ------------------------- -----------------
+SYS_C008112     C "CUSTOMER_ID" IS NOT NULL
+ORD_AMT_CK      C amount >= 0
+ORD_PK          P
+ORD_CUST_FK     R                           CUST_PK
+```
+
+## Điểm hay ra thi
+
+- Alias cột không dùng trong WHERE, GROUP BY, HAVING; dùng được trong ORDER BY.
+- `NOT IN` với danh sách/subquery có NULL trả về rỗng.
+- Hàm nhóm bỏ qua NULL trừ `COUNT(*)`; điều kiện trên hàm nhóm đặt ở HAVING.
+- NATURAL JOIN và USING: không được dùng tiền tố bảng cho cột nối.
+- `(+)` đặt ở phía bảng thiếu dữ liệu; không làm được full outer join.
+- Set operator: cùng số cột và nhóm kiểu; tên cột theo câu đầu; ORDER BY chỉ ở cuối.
+- DDL/DCL tự commit transaction đang mở; TRUNCATE là DDL.
+- Lỗi trong một câu lệnh chỉ rollback câu đó.
+- CTAS chỉ mang theo NOT NULL; PRIMARY KEY/UNIQUE tự tạo index.
+- `CURRVAL` cần gọi `NEXTVAL` trước trong session; sequence có thể có gap.
+- Tên đối tượng tối đa 128 byte từ 12.2.
+
+## Khác biệt 12c → 19c
+
+- 12c: `FETCH FIRST/OFFSET`, identity column, `DEFAULT ON NULL`, sequence làm DEFAULT, invisible column, nhiều index trên cùng cột, `TRUNCATE ... CASCADE`, VARCHAR2 32767 byte với `MAX_STRING_SIZE=EXTENDED`.
+- 12.2: tên định danh tối đa 128 byte; `LISTAGG ... ON OVERFLOW TRUNCATE`; hàm `VALIDATE_CONVERSION`, mệnh đề `DEFAULT ... ON CONVERSION ERROR`.
+- 19c: `LISTAGG (DISTINCT ...)`.
+
+## Tự kiểm tra
+
+1. Vì sao `SELECT salary*12 annual FROM employees WHERE annual > 100000` lỗi? Sửa thế nào?
+2. Bảng có 107 hàng, 72 hàng có `commission_pct` NULL. `COUNT(*)`, `COUNT(commission_pct)` trả về bao nhiêu? `AVG(commission_pct)` chia cho bao nhiêu hàng?
+3. Câu `SELECT ... FROM employees WHERE manager_id NOT IN (SELECT manager_id FROM employees)` trả về rỗng. Giải thích và đề xuất cách viết đúng.
+4. Session chạy `INSERT` (chưa commit), rồi `CREATE TABLE t2 (id NUMBER)`, rồi `ROLLBACK`. Hàng vừa insert còn không?
+5. Dùng CTAS sao chép bảng có PRIMARY KEY, CHECK và DEFAULT. Bảng mới có những gì?
+
+<details>
+<summary>Đáp án</summary>
+
+1. WHERE được xử lý trước SELECT nên alias `annual` chưa tồn tại. Viết `WHERE salary*12 > 100000` hoặc dùng inline view.
+2. `COUNT(*)` = 107, `COUNT(commission_pct)` = 35. `AVG` chia cho 35 hàng không NULL.
+3. Subquery có ít nhất một `manager_id` NULL (tổng giám đốc), nên `NOT IN` luôn UNKNOWN. Thêm `WHERE manager_id IS NOT NULL` trong subquery hoặc dùng `NOT EXISTS`.
+4. Còn. `CREATE TABLE` là DDL, tự commit transaction trước đó; ROLLBACK sau đó không còn gì để hủy.
+5. Cấu trúc cột, dữ liệu và các ràng buộc NOT NULL. Không có PRIMARY KEY, CHECK, DEFAULT, index.
+
+</details>
+
+## Liên kết
+
+- Lab: bài này không có lab riêng; thực hành trên schema HR mẫu trong PDB của bạn.
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=sql](/luyen-thi/?exam=1z0-082&topic=sql)
+- SQL Language Reference 19c: [docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/)
+- Database Concepts 19c, "Tables and Table Clusters", "Indexes", "Transactions": [docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/](https://docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/)

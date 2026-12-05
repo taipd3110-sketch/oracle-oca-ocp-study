@@ -1,0 +1,212 @@
+---
+title: "Ngày 7 · Quản lý không gian"
+description: Theo dõi và thu hồi không gian bằng Segment Advisor, shrink, move; dùng nén bảng, deferred segment creation, resumable space allocation và cảnh báo ngưỡng tablespace.
+sidebar:
+  order: 7
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Giải thích high water mark (HWM) và vì sao DELETE không giải phóng không gian.
+- Dùng Segment Advisor và shrink segment để thu hồi không gian online.
+- Biết deferred segment creation hoạt động thế nào và ảnh hưởng tới quota, Data Pump.
+- Chọn đúng loại nén bảng: basic, advanced row, hybrid columnar.
+- Cấu hình resumable space allocation và cảnh báo ngưỡng tablespace.
+
+## Khái niệm chính
+
+### High water mark
+
+**High water mark (HWM)** là ranh giới giữa phần segment đã từng được dùng và phần chưa từng được định dạng. Full table scan đọc mọi block dưới HWM, kể cả block rỗng. DELETE không hạ HWM; chỉ TRUNCATE, shrink, move hoặc tạo lại bảng mới hạ được.
+
+Với ASSM còn có **low HWM**: dưới low HWM mọi block đã định dạng; giữa low HWM và HWM có thể có block chưa định dạng.
+
+```text title="Segment sau nhiều lần INSERT và DELETE"
+| dữ liệu | rỗng | dữ liệu | rỗng | rỗng |  HWM  | chưa dùng |
+                                          ^
+             full scan đọc tới đây ------- |
+```
+
+### Deferred segment creation
+
+Từ 11.2, khi `DEFERRED_SEGMENT_CREATION = TRUE` (mặc định), `CREATE TABLE` chỉ tạo định nghĩa trong dictionary; segment (và segment của index, LOB đi kèm) chỉ được cấp khi có hàng đầu tiên.
+
+```sql title="Điều khiển deferred segment creation"
+CREATE TABLE t_lazy (id NUMBER) SEGMENT CREATION DEFERRED;
+CREATE TABLE t_now  (id NUMBER) SEGMENT CREATION IMMEDIATE;
+
+SELECT table_name, segment_created FROM user_tables;
+
+-- Cấp segment cho các bảng rỗng của một schema
+EXEC dbms_space_admin.materialize_deferred_segments(schema_name => 'APP');
+```
+
+Lợi ích: cài ứng dụng có hàng nghìn bảng rỗng rất nhanh và không tốn chỗ. Hệ quả: tạo bảng thành công dù user chưa có quota, lỗi chỉ xuất hiện khi INSERT. Ngoài ra, index ở trạng thái **UNUSABLE** cũng không có segment (segment bị xóa khi index thành unusable).
+
+### Cảnh báo ngưỡng tablespace
+
+Process **MMON** theo dõi dung lượng tablespace và phát **server-generated alert**:
+
+- Ngưỡng mặc định: **Warning 85%**, **Critical 97%** đã dùng.
+- Áp dụng cho tablespace locally managed; với tablespace autoextend, phần trăm tính theo kích thước tối đa (MAXSIZE).
+- Cảnh báo được ghi vào `DBA_OUTSTANDING_ALERTS`; khi hết vi phạm, chuyển sang `DBA_ALERT_HISTORY`. EM hiển thị và gửi mail.
+
+```sql title="Đổi ngưỡng cho một tablespace"
+BEGIN
+  dbms_server_alert.set_threshold(
+    metrics_id              => dbms_server_alert.tablespace_pct_full,
+    warning_operator        => dbms_server_alert.operator_ge,
+    warning_value           => '80',
+    critical_operator       => dbms_server_alert.operator_ge,
+    critical_value          => '95',
+    observation_period      => 1,
+    consecutive_occurrences => 1,
+    instance_name           => NULL,
+    object_type             => dbms_server_alert.object_type_tablespace,
+    object_name             => 'APP_DATA');
+END;
+/
+SELECT object_name, reason, suggested_action FROM dba_outstanding_alerts;
+```
+
+### Segment Advisor
+
+**Segment Advisor** phân tích segment để tìm không gian có thể thu hồi và gợi ý shrink hoặc move. Có hai cách chạy:
+
+- **Automatic Segment Advisor**: một autotask chạy trong maintenance window hằng đêm, tự chọn segment đáng xem xét dựa trên thống kê tăng trưởng và cảnh báo.
+- **Thủ công**: qua EM hoặc package `DBMS_ADVISOR` (tạo task, gán object, execute).
+
+Kết quả xem bằng `DBMS_SPACE.ASA_RECOMMENDATIONS` hoặc `DBA_ADVISOR_FINDINGS`, `DBA_ADVISOR_RECOMMENDATIONS`.
+
+```sql title="Xem gợi ý của Automatic Segment Advisor"
+SELECT segment_owner, segment_name, segment_type, reclaimable_space, recommendations
+FROM TABLE(dbms_space.asa_recommendations('FALSE', 'FALSE', 'FALSE'));
+```
+
+### Shrink segment
+
+**Shrink** nén các hàng về đầu segment, hạ HWM và trả extent thừa về tablespace, **online** (DML vẫn chạy).
+
+```sql title="Shrink bảng"
+ALTER TABLE app.orders ENABLE ROW MOVEMENT;           -- bắt buộc với bảng heap
+ALTER TABLE app.orders SHRINK SPACE COMPACT;          -- giai đoạn 1: dồn hàng, chưa hạ HWM
+ALTER TABLE app.orders SHRINK SPACE;                  -- giai đoạn 2: hạ HWM, nhả không gian
+ALTER TABLE app.orders SHRINK SPACE CASCADE;          -- shrink cả index phụ thuộc
+ALTER INDEX app.orders_pk SHRINK SPACE;
+```
+
+Cách hoạt động: Oracle thực hiện như các DELETE/INSERT nội bộ để di chuyển hàng (nên rowid thay đổi, phải bật row movement), nhưng **không kích hoạt trigger DML**. `COMPACT` cho phép làm phần nặng vào giờ cao điểm mà không ảnh hưởng nhiều, rồi chạy `SHRINK SPACE` ngắn vào giờ thấp điểm; giai đoạn cuối cần khóa bảng trong thời gian rất ngắn.
+
+Yêu cầu và giới hạn chính:
+
+- Segment phải nằm trong tablespace **ASSM**.
+- Không dùng được với: bảng cluster, bảng có cột LONG, bảng có function-based index, domain index hoặc bitmap join index (danh sách đầy đủ xem SQL Language Reference, mục `shrink_clause`).
+- Index được giữ hợp lệ sau shrink (khác với move không có `ONLINE`).
+
+### Các cách thu hồi khác
+
+| Cách | Online? | Ghi chú |
+|---|---|---|
+| `ALTER TABLE ... SHRINK SPACE` | Có | Cần ASSM, row movement; giữ index hợp lệ |
+| `ALTER TABLE ... MOVE` | Không (khóa bảng) | Index thành UNUSABLE, phải rebuild; có thể chuyển tablespace, đổi nén |
+| `ALTER TABLE ... MOVE ONLINE` (12.2) | Có | Index được bảo trì |
+| `TRUNCATE TABLE` | | Xóa toàn bộ dữ liệu, hạ HWM, DDL không rollback được |
+| `ALTER TABLE ... DEALLOCATE UNUSED` | Có | Chỉ nhả phần trên HWM |
+| Online redefinition (`DBMS_REDEFINITION`) | Có | Thay đổi cấu trúc phức tạp |
+
+### Nén bảng
+
+| Loại | Cú pháp | Áp dụng khi | License |
+|---|---|---|---|
+| **Basic** | `ROW STORE COMPRESS BASIC` (hoặc `COMPRESS`) | Chỉ khi nạp bằng direct path (`INSERT /*+ APPEND */`, CTAS, SQL*Loader direct, `MOVE`); DML thường ghi dữ liệu không nén | Có sẵn trong Enterprise Edition |
+| **Advanced row** | `ROW STORE COMPRESS ADVANCED` | Cả direct path và DML thông thường (OLTP) | Cần Advanced Compression Option |
+| **Hybrid Columnar** | `COLUMN STORE COMPRESS FOR QUERY / ARCHIVE [LOW/HIGH]` | Dữ liệu ít thay đổi, kho dữ liệu, lưu trữ | Chỉ trên Exadata, ZFS Storage, Pillar Axiom |
+
+```sql title="Nén bảng"
+CREATE TABLE sales_hist (...) ROW STORE COMPRESS BASIC;
+ALTER TABLE orders ROW STORE COMPRESS ADVANCED;          -- chỉ áp dụng cho dữ liệu mới
+ALTER TABLE orders MOVE ROW STORE COMPRESS ADVANCED;     -- nén lại dữ liệu cũ
+SELECT table_name, compression, compress_for FROM user_tables;
+```
+
+Nén được thực hiện ở mức block, thay giá trị lặp bằng ký hiệu trong bảng ký hiệu (symbol table) đầu block. Ước tính tỷ lệ nén trước khi làm bằng **Compression Advisor** (`DBMS_COMPRESSION.GET_COMPRESSION_RATIO`).
+
+### Resumable space allocation
+
+Mặc định, khi thiếu không gian (tablespace đầy, vượt quota, hết temp), câu lệnh lỗi ngay và rollback. Với **resumable**, câu lệnh được **tạm dừng (suspend)** chờ DBA xử lý, rồi chạy tiếp, tránh làm lại job dài.
+
+```sql title="Bật resumable"
+-- Mức instance (giây); 0 là tắt
+ALTER SYSTEM SET resumable_timeout = 3600;
+
+-- Mức session; cần quyền RESUMABLE
+GRANT RESUMABLE TO etl_user;
+ALTER SESSION ENABLE RESUMABLE TIMEOUT 1800 NAME 'load_sales_2024';
+
+-- DBA theo dõi
+SELECT name, status, error_msg, suspend_time FROM dba_resumable;
+```
+
+- Điều kiện kích hoạt: hết không gian trong tablespace, đạt số extent tối đa, vượt quota.
+- Khi suspend: ghi vào alert log, phát cảnh báo, có thể bắt bằng trigger `AFTER SUSPEND ON DATABASE` (ví dụ gửi mail hoặc tự thêm datafile).
+- Hết thời gian timeout mà chưa được xử lý thì câu lệnh lỗi như bình thường.
+- Áp dụng cho câu truy vấn, DML, DDL (CTAS, `CREATE INDEX`), SQL*Loader, Data Pump import.
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Bảng đã có segment chưa | `DBA_TABLES.SEGMENT_CREATED` |
+| Cảnh báo đang mở | `DBA_OUTSTANDING_ALERTS` |
+| Lịch sử cảnh báo | `DBA_ALERT_HISTORY` |
+| Ngưỡng đã đặt | `DBA_THRESHOLDS` |
+| Gợi ý Segment Advisor | `DBMS_SPACE.ASA_RECOMMENDATIONS`, `DBA_ADVISOR_FINDINGS` |
+| Mức đầy block trong segment ASSM | `DBMS_SPACE.SPACE_USAGE` |
+| Câu lệnh đang suspend | `DBA_RESUMABLE`, `V$SESSION.EVENT = 'statement suspended, wait error to be cleared'` |
+| Kiểu nén của bảng | `DBA_TABLES.COMPRESSION`, `COMPRESS_FOR` |
+
+## Điểm hay ra thi
+
+- DELETE không hạ HWM; shrink, move, truncate hạ được.
+- Shrink cần ASSM và `ENABLE ROW MOVEMENT`; online; không kích hoạt trigger; `COMPACT` không hạ HWM.
+- `CASCADE` shrink cả index phụ thuộc.
+- `MOVE` (không ONLINE) làm index UNUSABLE.
+- Basic compression chỉ nén dữ liệu nạp bằng direct path; advanced row compression nén cả DML thường và cần license riêng.
+- Ngưỡng mặc định tablespace: 85% warning, 97% critical; MMON phát cảnh báo; cảnh báo hết vi phạm chuyển sang `DBA_ALERT_HISTORY`.
+- Deferred segment creation là mặc định; `CREATE TABLE` thành công không có nghĩa là user đã có quota.
+- Resumable: `RESUMABLE_TIMEOUT` ở mức instance, `ALTER SESSION ENABLE RESUMABLE` cần quyền RESUMABLE; trigger `AFTER SUSPEND`.
+
+## Khác biệt 12c → 19c
+
+- 12.1: tên mới `ROW STORE COMPRESS BASIC/ADVANCED` thay cho `COMPRESS FOR OLTP` (cú pháp cũ vẫn được chấp nhận).
+- 12.2: `ALTER TABLE ... MOVE ONLINE` cho bảng không phân vùng; chuyển bảng sang nén khi move online.
+- 19c không đổi cơ chế shrink, cảnh báo, resumable so với 12c.
+
+## Tự kiểm tra
+
+1. Bảng 20 GB chỉ còn 2 GB dữ liệu sau khi xóa. Viết các bước thu hồi không gian online mà ít ảnh hưởng giờ cao điểm.
+2. Bạn bật `ROW STORE COMPRESS BASIC` cho bảng rồi chạy các `INSERT ... VALUES` thông thường. Dữ liệu mới có được nén không?
+3. Job ETL chạy 4 giờ thường lỗi ORA-01653 ở giờ thứ 3. Đề xuất cấu hình để không phải chạy lại từ đầu.
+4. Vì sao `ALTER TABLE ... SHRINK SPACE` báo lỗi ORA-10635 (invalid segment or tablespace type) trên một bảng nằm trong tablespace tạo từ thời 9i?
+5. Tablespace autoextend MAXSIZE 10 GB, kích thước hiện tại 2 GB, đã dùng 1,9 GB. Có cảnh báo 85% không?
+
+<details>
+<summary>Đáp án</summary>
+
+1. `ENABLE ROW MOVEMENT`; giờ cao điểm chạy `SHRINK SPACE COMPACT`; giờ thấp điểm chạy `SHRINK SPACE CASCADE`. Nếu có thể, xem trước gợi ý từ Segment Advisor.
+2. Không. Basic compression chỉ nén dữ liệu nạp bằng direct path; INSERT thông thường lưu không nén.
+3. Bật resumable cho session ETL (`ALTER SESSION ENABLE RESUMABLE TIMEOUT ...`, cấp quyền RESUMABLE), có thể thêm trigger `AFTER SUSPEND` để thông báo hoặc tự thêm datafile.
+4. Tablespace dùng MSSM (manual segment space management); shrink chỉ hỗ trợ ASSM.
+5. Không. Phần trăm tính theo MAXSIZE: 1,9/10 = 19%.
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-08-space/](/labs/lab-08-space/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=storage-space](/luyen-thi/?exam=1z0-082&topic=storage-space)
+- Administrator's Guide 19c, "Managing Space for Schema Objects", "Managing Resumable Space Allocation": [docs.oracle.com/en/database/oracle/oracle-database/19/admin/](https://docs.oracle.com/en/database/oracle/oracle-database/19/admin/)
+- SQL Language Reference 19c, `ALTER TABLE` (shrink_clause, table_compression): [docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/)

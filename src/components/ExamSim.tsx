@@ -55,7 +55,7 @@ export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
   const report = useMemo(() => phase === 'report' ? score(questions, answers) : null, [phase]);
 
   if (phase === 'intro') return (
-    <div className="sim sim-intro">
+    <div className="sim-page sim-intro">
       <h2>{cfg.title}</h2>
       <ul>
         <li>Số câu: <b>{questions.length}</b></li>
@@ -64,30 +64,34 @@ export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
         <li>Không hiện đáp án trong lúc thi. Dùng “Mark for Review” để đánh dấu và xem lại ở Review Screen.</li>
         <li>Câu nhiều đáp án phải chọn đúng số lượng đề yêu cầu.</li>
       </ul>
-      <button type="button" className="primary" onClick={begin}>Bắt đầu thi</button>{' '}
-      <button type="button" onClick={onExit}>Hủy</button>
+      <div className="btn-row">
+        <button type="button" className="primary" onClick={begin}>Bắt đầu thi</button>
+        <button type="button" onClick={onExit}>Hủy</button>
+      </div>
     </div>
   );
 
   if (phase === 'report' && report) {
     const pass = report.pct >= cfg.passPct;
     return (
-      <div className="sim sim-report">
+      <div className="sim-page sim-report">
         <h2>Score Report</h2>
-        <p className={`verdict ${pass ? 'pass' : 'fail'}`}>{pass ? 'PASS' : 'FAIL'}: {report.pct}% ({report.correct}/{report.total}), cần {cfg.passPct}%</p>
+        <p className={`verdict ${pass ? 'pass' : 'fail'}`}><strong>{pass ? 'PASS' : 'FAIL'}</strong> <span>{report.pct}% ({report.correct}/{report.total}), cần {cfg.passPct}%</span></p>
         <h3>Theo chủ đề (yếu nhất trước)</h3>
-        <table><thead><tr><th>Chủ đề</th><th>Đúng</th><th>%</th></tr></thead><tbody>
+        <div className="table-wrap"><table><thead><tr><th>Chủ đề</th><th>Đúng</th><th>%</th></tr></thead><tbody>
           {Object.entries(report.byTopic).sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total).map(([t, v]) =>
-            <tr key={t}><td>{TOPIC_LABELS[t] ?? t}</td><td>{v.correct}/{v.total}</td><td>{Math.round(v.correct / v.total * 100)}%</td></tr>)}
-        </tbody></table>
-        <button type="button" onClick={() => setDetail(!detail)}>{detail ? 'Ẩn' : 'Xem'} chi tiết từng câu</button>{' '}
-        <button type="button" className="primary" onClick={onExit}>Về màn hình chọn</button>
+            <tr key={t}><td>{TOPIC_LABELS[t] ?? t}</td><td>{v.correct}/{v.total}</td><td><span className="meter" aria-hidden="true"><i style={{ width: `${Math.round(v.correct / v.total * 100)}%` }} /></span>{Math.round(v.correct / v.total * 100)}%</td></tr>)}
+        </tbody></table></div>
+        <div className="btn-row">
+          <button type="button" aria-expanded={detail} onClick={() => setDetail(!detail)}>{detail ? 'Ẩn' : 'Xem'} chi tiết từng câu</button>
+          <button type="button" className="primary" onClick={onExit}>Về màn hình chọn</button>
+        </div>
         {detail && <ol className="review">{questions.map(x => {
           const ok = isCorrect(x, answers[x.id] ?? []);
           return <li key={x.id} className={ok ? 'ok' : 'bad'}>
             <div className="stem">{x.stem}</div>
             <ul>{x.options.map(o => <li key={o.key} className={x.answer.includes(o.key) ? 'correct' : (answers[x.id] ?? []).includes(o.key) ? 'wrong' : ''}>{o.key}. {o.text}</li>)}</ul>
-            <p>Bạn chọn: {(answers[x.id] ?? []).join(', ') || '(bỏ trống)'} · Đáp án: {x.answer.join(', ')}</p>
+            <p><span className={`badge ${ok ? 'ok' : 'bad'}`}>{ok ? 'Đúng' : 'Sai'}</span> Bạn chọn: {(answers[x.id] ?? []).join(', ') || '(bỏ trống)'} · Đáp án: {x.answer.join(', ')}</p>
             {x.explanation && <details><summary>Giải thích</summary><pre className="expl">{x.explanation}</pre></details>}
           </li>;
         })}</ol>}
@@ -96,11 +100,11 @@ export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
   }
 
   const header = (
-    <div className="sim-bar">
+    <header className="sim-bar">
       <span className="sim-title">{cfg.title}</span>
       <span className={`sim-time ${left < 600 ? 'low' : ''}`} aria-live="off">Time Remaining: {fmt(left)}</span>
-      <span>{phase === 'test' ? `Question ${idx + 1} of ${questions.length}` : 'Review'}</span>
-    </div>
+      <span className="sim-count">{phase === 'test' ? `Question ${idx + 1} of ${questions.length}` : 'Review'}</span>
+    </header>
   );
 
   if (phase === 'review' || phase === 'confirm') {
@@ -111,15 +115,21 @@ export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
         {header}
         <div className="sim-body">
           <h3>Review Screen</h3>
-          <p>{questions.length - unanswered} đã trả lời · {unanswered} chưa trả lời · {markedCount} đánh dấu</p>
-          <div className="sim-filters">
+          <p className="sim-stats">{questions.length - unanswered} đã trả lời · {unanswered} chưa trả lời · {markedCount} đánh dấu</p>
+          <div className="sim-filters" role="group" aria-label="Lọc câu hỏi">
             {(['all', 'marked', 'unanswered'] as const).map(f =>
-              <button type="button" key={f} className={reviewFilter === f ? 'active' : ''} onClick={() => setReviewFilter(f)}>
+              <button type="button" key={f} className={reviewFilter === f ? 'active' : ''} aria-pressed={reviewFilter === f} onClick={() => setReviewFilter(f)}>
                 {f === 'all' ? 'Review All' : f === 'marked' ? 'Review Marked' : 'Review Incomplete'}</button>)}
           </div>
+          <ul className="sim-legend" aria-hidden="true">
+            <li><i className="done" />Đã trả lời</li>
+            <li><i />Chưa trả lời ·</li>
+            <li><i className="marked" />Đánh dấu ⚑</li>
+          </ul>
           <div className="sim-grid">{rows.map(({ x, i }) =>
             <button type="button" key={x.id} onClick={() => { setIdx(i); setPhase('test'); }}
-              className={`cell ${answered(x) ? 'done' : 'todo'} ${marked[x.id] ? 'marked' : ''}`}>
+              className={`cell ${answered(x) ? 'done' : 'todo'} ${marked[x.id] ? 'marked' : ''}`}
+              aria-label={`Câu ${i + 1}${answered(x) ? ', đã trả lời' : ', chưa trả lời'}${marked[x.id] ? ', đã đánh dấu' : ''}`}>
               {i + 1}{marked[x.id] ? ' ⚑' : ''}{!answered(x) ? ' ·' : ''}</button>)}
           </div>
         </div>
@@ -128,11 +138,14 @@ export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
           <button type="button" className="danger" onClick={() => setPhase('confirm')}>End Exam</button>
         </div>
         {phase === 'confirm' && (
-          <div className="sim-modal" role="dialog" aria-modal="true">
+          <div className="sim-modal" role="dialog" aria-modal="true" aria-labelledby="sim-end-title" aria-describedby="sim-end-desc">
             <div>
-              <p>Kết thúc bài thi? {unanswered > 0 ? `Còn ${unanswered} câu chưa trả lời. ` : ''}Bạn sẽ không quay lại được.</p>
-              <button type="button" className="danger" onClick={finish}>Có, kết thúc</button>{' '}
-              <button type="button" onClick={() => setPhase('review')}>Không</button>
+              <h3 id="sim-end-title">End Exam</h3>
+              <p id="sim-end-desc">Kết thúc bài thi? {unanswered > 0 ? `Còn ${unanswered} câu chưa trả lời. ` : ''}Bạn sẽ không quay lại được.</p>
+              <div className="btn-row">
+                <button type="button" autoFocus onClick={() => setPhase('review')}>Không</button>
+                <button type="button" className="danger" onClick={finish}>Có, kết thúc</button>
+              </div>
             </div>
           </div>
         )}
@@ -146,7 +159,7 @@ export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
     <div className="sim">
       {header}
       <div className="sim-body">
-        <label className="mark"><input type="checkbox" checked={!!marked[q.id]} onChange={e => setMarked({ ...marked, [q.id]: e.target.checked })} /> Mark for Review</label>
+        <label className="mark"><input type="checkbox" checked={!!marked[q.id]} onChange={e => setMarked({ ...marked, [q.id]: e.target.checked })} /> <span aria-hidden="true">⚑</span> Mark for Review</label>
         <div className="stem">{q.stem}</div>
         <ul className="options sim-options">
           {q.options.map(o => (
@@ -158,7 +171,7 @@ export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
             </li>
           ))}
         </ul>
-        {n > 1 && picked.length !== n && picked.length > 0 && <p className="hint">Câu này cần chọn đúng {n} đáp án (đang chọn {picked.length}).</p>}
+        {n > 1 && picked.length !== n && picked.length > 0 && <p className="hint" role="status">Câu này cần chọn đúng {n} đáp án (đang chọn {picked.length}).</p>}
       </div>
       <div className="sim-foot">
         <button type="button" disabled={idx === 0} onClick={() => setIdx(idx - 1)}>« Previous</button>

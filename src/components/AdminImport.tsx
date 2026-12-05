@@ -21,10 +21,10 @@ function Importer() {
   }
   if (!supabase) return <p>Chưa cấu hình Supabase: bản local đọc trực tiếp file trong <code>public/dump/</code>.</p>;
   return (
-    <div className="quiz-card">
+    <div className="quiz-card importer">
       <p>Chọn các file <code>1z0-082.json</code>, <code>1z0-083.json</code>… Tải lên sẽ ghi đè bộ cũ cùng mã thi.</p>
-      <input type="file" accept=".json,application/json" multiple onChange={e => onFiles(e.target.files)} />
-      <ul>{log.map((x, i) => <li key={i}>{x}</li>)}</ul>
+      <input type="file" accept=".json,application/json" multiple aria-label="Chọn file ngân hàng câu hỏi JSON" onChange={e => onFiles(e.target.files)} />
+      <ul className="log" aria-live="polite">{log.map((x, i) => <li key={i}>{x}</li>)}</ul>
     </div>
   );
 }

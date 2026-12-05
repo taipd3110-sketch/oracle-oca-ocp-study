@@ -138,8 +138,8 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
   }
 
   if (!bank.length) {
-    return <div className="quiz-card">{loadError
-      ? <p>Không tải được ngân hàng câu hỏi ({loadError}). Kiểm tra email đã được cấp quyền và ngân hàng câu hỏi đã được nhập.</p>
+    return <div className="quiz-card" role="status">{loadError
+      ? <p className="hint">Không tải được ngân hàng câu hỏi ({loadError}). Kiểm tra email đã được cấp quyền và ngân hàng câu hỏi đã được nhập.</p>
       : <p>Đang tải câu hỏi…</p>}
       {loadError && <button type="button" onClick={() => setExam(exam === '1z0-082' ? '1z0-083' : '1z0-082')}>Thử mã thi khác</button>}
     </div>;
@@ -177,12 +177,14 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
           </label>
         )}
         <label className="inline"><input type="checkbox" checked={hideDoubt} onChange={e => setHideDoubt(e.target.checked)} /> Bỏ qua câu có đáp án đáng ngờ</label>
-        <button type="button" className="primary" onClick={start}>Bắt đầu</button>
-        <p className="sync">{syncState}</p>
+        <div className="btn-row">
+          <button type="button" className="primary" onClick={start}>Bắt đầu</button>
+        </div>
+        <p className="sync" role="status">{syncState}</p>
         {progress.exams.filter(x => x.exam === exam).length > 0 && (
           <div className="history"><h4>Lịch sử thi thử</h4><ul>
             {progress.exams.filter(x => x.exam === exam).slice(-5).reverse().map((x, i) =>
-              <li key={i}>{new Date(x.date).toLocaleString('vi-VN')}: <b>{x.pct}%</b> ({x.correct}/{x.total}) {x.pct >= EXAMS[exam].passPct ? '✅' : '❌'}</li>)}
+              <li key={i}>{new Date(x.date).toLocaleString('vi-VN')}: <b>{x.pct}%</b> ({x.correct}/{x.total}) {x.pct >= EXAMS[exam].passPct ? <span className="badge ok">Đạt</span> : <span className="badge bad">Chưa đạt</span>}</li>)}
           </ul></div>
         )}
       </div>
@@ -190,7 +192,7 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
   }
 
   if (!list.length) {
-    return <div className="quiz-card"><p>Không có câu nào cho lựa chọn này.</p><button type="button" onClick={() => setStarted(false)}>Quay lại</button></div>;
+    return <div className="quiz-card"><p>Không có câu nào cho lựa chọn này.</p><div className="btn-row"><button type="button" onClick={() => setStarted(false)}>Quay lại</button></div></div>;
   }
 
   if (submitted && mode === 'exam') {
@@ -198,18 +200,20 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     const pass = s.pct >= EXAMS[exam].passPct;
     return (
       <div className="quiz-card">
-        <h3>{pass ? 'Đạt' : 'Chưa đạt'}: {s.pct}% ({s.correct}/{s.total})</h3>
-        <table><thead><tr><th>Chủ đề</th><th>Đúng</th><th>%</th></tr></thead><tbody>
+        <p className={`verdict ${pass ? 'pass' : 'fail'}`}><strong>{pass ? 'Đạt' : 'Chưa đạt'}</strong> <span>{s.pct}% ({s.correct}/{s.total})</span></p>
+        <div className="table-wrap"><table><thead><tr><th>Chủ đề</th><th>Đúng</th><th>%</th></tr></thead><tbody>
           {Object.entries(s.byTopic).sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total).map(([t, v]) =>
-            <tr key={t}><td>{TOPIC_LABELS[t] ?? t}</td><td>{v.correct}/{v.total}</td><td>{Math.round(v.correct / v.total * 100)}%</td></tr>)}
-        </tbody></table>
-        <p>Chủ đề xếp từ yếu nhất. Xem lại từng câu bên dưới hoặc vào chế độ “Câu sai”.</p>
-        <button type="button" onClick={() => { setMode('wrong'); setStarted(false); }}>Ôn câu sai</button>{' '}
-        <button type="button" onClick={() => setStarted(false)}>Về màn hình chọn</button>
+            <tr key={t}><td>{TOPIC_LABELS[t] ?? t}</td><td>{v.correct}/{v.total}</td><td><span className="meter" aria-hidden="true"><i style={{ width: `${Math.round(v.correct / v.total * 100)}%` }} /></span>{Math.round(v.correct / v.total * 100)}%</td></tr>)}
+        </tbody></table></div>
+        <p className="src">Chủ đề xếp từ yếu nhất. Xem lại từng câu bên dưới hoặc vào chế độ “Câu sai”.</p>
+        <div className="btn-row">
+          <button type="button" className="primary" onClick={() => { setMode('wrong'); setStarted(false); }}>Ôn câu sai</button>
+          <button type="button" onClick={() => setStarted(false)}>Về màn hình chọn</button>
+        </div>
         <ol className="review">{list.map((q, i) => {
           const ok = isCorrect(q, answers[q.id] ?? []);
-          return <li key={q.id}><button type="button" className="link" onClick={() => { setSubmitted(false); setRevealed(Object.fromEntries(list.map(x => [x.id, true]))); setIdx(i); setDeadline(null); }}>
-            {ok ? '✅' : '❌'} {q.stem.slice(0, 90)}…</button></li>;
+          return <li key={q.id} className={ok ? 'ok' : 'bad'}><button type="button" className="link" onClick={() => { setSubmitted(false); setRevealed(Object.fromEntries(list.map(x => [x.id, true]))); setIdx(i); setDeadline(null); }}>
+            <span className={`badge ${ok ? 'ok' : 'bad'}`}>{ok ? 'Đúng' : 'Sai'}</span> {q.stem.slice(0, 90)}…</button></li>;
         })}</ol>
       </div>
     );
@@ -222,9 +226,10 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
   return (
     <div className="quiz-card">
       <div className="quiz-top">
-        <span>Câu {idx + 1}/{list.length} · {TOPIC_LABELS[q.topic] ?? q.topic}</span>
-        {deadline && !submitted && <span className={`timer ${remaining < 300 ? 'low' : ''}`} aria-live="polite">⏱ {fmt(remaining)}</span>}
-        <button type="button" className="star" aria-pressed={!!progress.starred[q.id]} onClick={() => toggleStar(q)} title="Đánh dấu">
+        <span>Câu <b>{idx + 1}</b>/{list.length} · {TOPIC_LABELS[q.topic] ?? q.topic}</span>
+        <div className="progress" aria-hidden="true"><div style={{ width: `${((idx + 1) / list.length) * 100}%` }} /></div>
+        {deadline && !submitted && <span className={`timer ${remaining < 300 ? 'low' : ''}`} aria-live="polite"><span aria-hidden="true">⏱</span> {fmt(remaining)}</span>}
+        <button type="button" className="star" aria-pressed={!!progress.starred[q.id]} onClick={() => toggleStar(q)} title="Đánh dấu" aria-label="Gắn sao câu này">
           {progress.starred[q.id] ? '★' : '☆'}</button>
       </div>
       <div className="stem">{q.stem}</div>
@@ -234,30 +239,32 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
           const sel = picked.includes(o.key);
           const cls = show ? (q.answer.includes(o.key) ? 'correct' : sel ? 'wrong' : '') : sel ? 'selected' : '';
           return <li key={o.key}><button type="button" className={`opt ${cls}`} aria-pressed={sel} onClick={() => pick(q, o.key)}>
-            <b>{o.key}.</b> {o.text}</button></li>;
+            <span className="key" aria-hidden="true">{o.key}</span><span className="txt"><span className="sr-only">{o.key}. </span>{o.text}</span>
+            {cls === 'correct' && <span className="badge ok tag">Đáp án</span>}
+            {cls === 'wrong' && <span className="badge bad tag">Bạn chọn</span>}</button></li>;
         })}
       </ul>
       {show && (
-        <div className="explain">
-          <p><b>Đáp án:</b> {q.answer.join(', ') || 'không có'} {isCorrect(q, picked) ? '· Bạn trả lời đúng' : '· Bạn trả lời sai'}</p>
-          {doubt.length > 0 && <p className="flag">⚠ {doubt.map(f => FLAG_LABEL[f] ?? f).join('; ')}
+        <div className="explain" role="status">
+          <p><b>Đáp án:</b> {q.answer.join(', ') || 'không có'} {isCorrect(q, picked) ? <span className="badge ok">Bạn trả lời đúng</span> : <span className="badge bad">Bạn trả lời sai</span>}</p>
+          {doubt.length > 0 && <p className="flag"><span aria-hidden="true">⚠</span> {doubt.map(f => FLAG_LABEL[f] ?? f).join('; ')}
             {q.altAnswers?.length ? ` (nguồn khác: ${q.altAnswers.map(a => a.answer.join(',')).join(' / ')})` : ''}</p>}
           {q.explanation && <details open><summary>Giải thích / tham khảo</summary><pre className="expl">{q.explanation}</pre></details>}
           <p className="src">Nguồn: {q.sources.map(s => `${s.source} #${s.num}`).join(', ')}</p>
         </div>
       )}
       <div className="nav">
-        <button type="button" disabled={idx === 0} onClick={() => setIdx(idx - 1)}>← Trước</button>
+        <button type="button" disabled={idx === 0} onClick={() => setIdx(idx - 1)}><span aria-hidden="true">←</span> Trước</button>
         {mode !== 'exam' && !show && <button type="button" className="primary" disabled={!picked.length} onClick={() => check(q)}>Kiểm tra</button>}
         {idx < list.length - 1
-          ? <button type="button" onClick={() => setIdx(idx + 1)}>Tiếp →</button>
+          ? <button type="button" onClick={() => setIdx(idx + 1)}>Tiếp <span aria-hidden="true">→</span></button>
           : mode === 'exam' && !submitted
             ? <button type="button" className="primary" onClick={() => confirm('Nộp bài?') && submit()}>Nộp bài</button>
             : <button type="button" onClick={() => setStarted(false)}>Kết thúc</button>}
       </div>
       {mode === 'exam' && !submitted && (
         <div className="grid" aria-label="Bảng câu hỏi">{list.map((x, i) =>
-          <button type="button" key={x.id} className={`cell ${answers[x.id]?.length ? 'done' : ''} ${i === idx ? 'cur' : ''}`} onClick={() => setIdx(i)}>{i + 1}</button>)}
+          <button type="button" key={x.id} className={`cell ${answers[x.id]?.length ? 'done' : ''} ${i === idx ? 'cur' : ''}`} aria-current={i === idx ? 'step' : undefined} onClick={() => setIdx(i)}>{i + 1}</button>)}
         </div>
       )}
     </div>

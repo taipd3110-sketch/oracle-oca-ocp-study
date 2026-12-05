@@ -1,0 +1,229 @@
+---
+title: "Lab 11 · Unified Auditing: user audit, audit policy, dọn audit trail"
+description: Kiểm tra chế độ audit, tạo AUDMGR/AUDVWR, tạo policy theo dõi UPDATE trên HR.JOBS, đọc UNIFIED_AUDIT_TRAIL, thêm FGA và dọn audit trail. Khoảng 50 phút.
+sidebar:
+  order: 11
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~50 phút · **Bài học:** [/lessons/oca/10-audit/](/lessons/oca/10-audit/) · **Chủ đề thi:** 1Z0-082 – Implementing Database Auditing
+
+## Mục tiêu
+
+- Phân biệt **mixed mode** và **pure unified auditing**.
+- Tách nhiệm vụ: AUDMGR (role `AUDIT_ADMIN`) quản lý policy, AUDVWR (role `AUDIT_VIEWER`) chỉ đọc.
+- Tạo, bật và kiểm tra unified audit policy trên `HR.JOBS`.
+- Đọc `UNIFIED_AUDIT_TRAIL`, thêm fine-grained auditing (FGA) và dọn audit trail bằng `DBMS_AUDIT_MGMT`.
+
+## Chuẩn bị
+
+- ORCLPDB1 có HR, user DHAMBY và role HRCLERK từ [Lab 06](/labs/lab-06-security/) (HRCLERK có UPDATE trên HR.JOBS).
+- Tình huống của guide: lương cao nhất trong `HR.JOBS` thay đổi bất thường, cần theo dõi ai sửa.
+- Practice 11-1 của guide relink binary để bật **pure** unified auditing (phải tắt listener, mọi instance và cả OMS của Cloud Control). Trong 19c, unified audit policy hoạt động ngay ở mixed mode mặc định nên bước relink là **tùy chọn** (xem cuối lab).
+
+## Các bước
+
+<Steps>
+
+1. **Kiểm tra chế độ audit**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> SELECT value FROM v$option WHERE parameter = 'Unified Auditing';
+   VALUE
+   -----
+   FALSE
+   SQL> SHOW PARAMETER audit_trail
+   ```
+
+   Kiểm tra: `FALSE` = mixed mode (cả audit truyền thống theo `AUDIT_TRAIL` lẫn unified policy đều chạy). `TRUE` = pure mode, chỉ unified.
+
+2. **Policy đang bật sẵn**
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> COL policy_name FORMAT a24
+   SQL> COL entity_name FORMAT a12
+   SQL> SELECT policy_name, enabled_option, entity_name, success, failure
+          FROM audit_unified_enabled_policies;
+   ```
+
+   ```text
+   POLICY_NAME          ENABLED_OPTION  ENTITY_NAME SUC FAI
+   -------------------- --------------- ----------- --- ---
+   ORA_SECURECONFIG     BY USER         ALL USERS   YES YES
+   ORA_LOGON_FAILURES   BY USER         ALL USERS   NO  YES
+   ```
+
+   Guide 12c chỉ thấy ORA_SECURECONFIG và cột cũ `USER_NAME`, `ENABLED_OPT` (19c vẫn giữ nhưng đánh dấu deprecated).
+
+3. **Tạo AUDMGR và AUDVWR**
+
+   Tương đương thao tác tạo user trong Cloud Control (Practice 11-2):
+
+   ```sql
+   SQL> CREATE USER audmgr IDENTIFIED BY oracle_4U DEFAULT TABLESPACE sysaux TEMPORARY TABLESPACE temp;
+   SQL> GRANT CREATE SESSION, audit_admin TO audmgr;
+   SQL> CREATE USER audvwr IDENTIFIED BY oracle_4U DEFAULT TABLESPACE sysaux TEMPORARY TABLESPACE temp;
+   SQL> GRANT CREATE SESSION, audit_viewer TO audvwr;
+   ```
+
+   Kiểm tra: `SELECT grantee, granted_role FROM dba_role_privs WHERE grantee IN ('AUDMGR','AUDVWR');`.
+
+4. **AUDMGR tạo policy theo dõi UPDATE trên HR.JOBS**
+
+   ```sql
+   $ sqlplus audmgr/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE AUDIT POLICY jobs_audit_upd ACTIONS UPDATE ON hr.jobs;
+   Audit policy created.
+   SQL> COL audit_option FORMAT a12
+   SQL> SELECT audit_option, audit_option_type, object_schema, object_name
+          FROM audit_unified_policies WHERE policy_name = 'JOBS_AUDIT_UPD';
+   ```
+
+   ```text
+   AUDIT_OPTION AUDIT_OPTION_TYPE  OBJECT_SCHEMA OBJECT_NAME
+   ------------ ------------------ ------------- -----------
+   UPDATE       OBJECT ACTION      HR            JOBS
+   ```
+
+5. **Bật policy cho mọi user**
+
+   ```sql
+   SQL> AUDIT POLICY jobs_audit_upd;
+   Audit succeeded.
+   SQL> SELECT policy_name, enabled_option, entity_name FROM audit_unified_enabled_policies
+         WHERE policy_name = 'JOBS_AUDIT_UPD';
+   ```
+
+   Kiểm tra: `ENTITY_NAME` = `ALL USERS`. Có thể giới hạn: `AUDIT POLICY ... BY dhamby;`, `EXCEPT ...`, hoặc `BY USERS WITH GRANTED ROLES hrclerk` (18c+).
+
+6. **DHAMBY sửa lương tối đa của President**
+
+   ```sql
+   SQL> CONNECT dhamby/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT * FROM hr.jobs WHERE job_id = 'AD_PRES';
+   JOB_ID     JOB_TITLE    MIN_SALARY MAX_SALARY
+   ---------- ------------ ---------- ----------
+   AD_PRES    President         20080      40000
+   SQL> UPDATE hr.jobs SET max_salary = 50000 WHERE job_id = 'AD_PRES';
+   1 row updated.
+   SQL> COMMIT;
+   ```
+
+7. **AUDVWR đọc audit trail**
+
+   ```sql
+   SQL> CONNECT audvwr/oracle_4U@localhost:1521/orclpdb1
+   SQL> COL unified_audit_policies FORMAT a25
+   SQL> COL action_name FORMAT a10
+   SQL> COL sql_text FORMAT a50
+   SQL> SELECT event_timestamp, dbusername, unified_audit_policies, action_name, object_name, sql_text
+          FROM unified_audit_trail
+         WHERE dbusername = 'DHAMBY' ORDER BY event_timestamp;
+   ```
+
+   ```text
+   DBUSERNAME UNIFIED_AUDIT_POLICIES ACTION_NAM OBJECT_NAM SQL_TEXT
+   ---------- ---------------------- ---------- ---------- ---------------------------------
+   DHAMBY     ORA_SECURECONFIG       LOGON
+   DHAMBY     JOBS_AUDIT_UPD         UPDATE     JOBS       UPDATE hr.jobs SET max_salary...
+   ```
+
+   Nếu chưa thấy dòng UPDATE, AUDMGR chạy `EXEC DBMS_AUDIT_MGMT.FLUSH_UNIFIED_AUDIT_TRAIL;`. Từ 12.2 mặc định ghi ngay (immediate write) nên thường không cần; guide 12.1 dùng queued write nên phải flush.
+
+   Kiểm tra quyền: AUDVWR thử `NOAUDIT POLICY jobs_audit_upd;` sẽ nhận ORA-01031 – viewer chỉ đọc được.
+
+8. **Fine-grained auditing (FGA) trên cột SALARY**
+
+   Dựa trên script `11.Audit.sql` trong tài liệu gốc, giới hạn cột để giảm số bản ghi:
+
+   ```sql
+   SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> BEGIN
+          DBMS_FGA.ADD_POLICY(
+            object_schema   => 'HR',
+            object_name     => 'EMPLOYEES',
+            policy_name     => 'FGA_EMP_SALARY',
+            audit_column    => 'SALARY',
+            audit_condition => 'DEPARTMENT_ID = 90',
+            statement_types => 'SELECT,UPDATE');
+        END;
+        /
+   SQL> CONNECT dhamby/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT last_name, salary FROM hr.employees WHERE department_id = 90;
+   SQL> SELECT last_name FROM hr.employees WHERE department_id = 90;   -- không chạm SALARY
+   SQL> CONNECT audvwr/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT dbusername, fga_policy_name, sql_text FROM unified_audit_trail
+         WHERE fga_policy_name IS NOT NULL;
+   ```
+
+   Kiểm tra: chỉ câu SELECT có cột SALARY bị ghi lại. Ở mixed mode bạn cũng có thể xem `DBA_FGA_AUDIT_TRAIL` (cần quyền DBA).
+
+9. **Dọn audit trail**
+
+   ```sql
+   SQL> CONNECT audmgr/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT COUNT(*) FROM unified_audit_trail;
+   SQL> BEGIN
+          DBMS_AUDIT_MGMT.SET_LAST_ARCHIVE_TIMESTAMP(
+            audit_trail_type  => DBMS_AUDIT_MGMT.AUDIT_TRAIL_UNIFIED,
+            last_archive_time => SYSTIMESTAMP - INTERVAL '1' HOUR);
+          DBMS_AUDIT_MGMT.CLEAN_AUDIT_TRAIL(
+            audit_trail_type        => DBMS_AUDIT_MGMT.AUDIT_TRAIL_UNIFIED,
+            use_last_arch_timestamp => TRUE);
+        END;
+        /
+   SQL> SELECT COUNT(*) FROM unified_audit_trail;
+   ```
+
+   Kiểm tra: số bản ghi giảm (chỉ còn bản ghi trong 1 giờ gần nhất). Bản thân việc dọn cũng bị audit – không ai xóa dấu vết mà không để lại dấu vết. Có thể tự động hóa bằng `DBMS_AUDIT_MGMT.CREATE_PURGE_JOB`.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SELECT policy_name FROM audit_unified_enabled_policies WHERE policy_name = 'JOBS_AUDIT_UPD';
+SQL> SELECT COUNT(*) FROM unified_audit_trail WHERE unified_audit_policies LIKE '%JOBS_AUDIT_UPD%';
+```
+
+## Dọn dẹp
+
+```sql
+SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+SQL> UPDATE hr.jobs SET max_salary = 40000 WHERE job_id = 'AD_PRES';
+SQL> COMMIT;
+SQL> EXEC DBMS_FGA.DROP_POLICY('HR', 'EMPLOYEES', 'FGA_EMP_SALARY');
+SQL> CONNECT audmgr/oracle_4U@localhost:1521/orclpdb1
+SQL> NOAUDIT POLICY jobs_audit_upd;
+SQL> DROP AUDIT POLICY jobs_audit_upd;
+SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+SQL> DROP USER audmgr CASCADE;
+SQL> DROP USER audvwr CASCADE;
+```
+
+Một policy phải `NOAUDIT` trước khi `DROP`.
+
+### Tùy chọn: bật pure unified auditing
+
+<Aside type="caution">
+Phải dừng **mọi** instance và listener chạy từ ORACLE_HOME này. Làm sai có thể khiến binary `oracle` hỏng; sao lưu `$ORACLE_HOME/bin/oracle` trước. Không làm trên máy dùng chung.
+</Aside>
+
+```bash
+$ lsnrctl stop
+$ sqlplus / as sysdba <<< "shutdown immediate"
+$ cd $ORACLE_HOME/rdbms/lib
+$ make -f ins_rdbms.mk uniaud_on ioracle
+$ sqlplus / as sysdba <<< "startup"
+$ lsnrctl start
+```
+
+Kiểm tra: `SELECT value FROM v$option WHERE parameter='Unified Auditing';` trả về `TRUE`. Đảo ngược bằng `uniaud_off`.
+
+## Câu hỏi suy ngẫm
+
+- Vì sao tách AUDIT_ADMIN và AUDIT_VIEWER là yêu cầu phổ biến trong kiểm toán (separation of duties)?
+- Trong CDB, policy tạo ở CDB$ROOT với `CONTAINER=ALL` khác gì policy tạo trong ORCLPDB1?
+- Khi nào nên dùng FGA thay vì unified policy theo action?

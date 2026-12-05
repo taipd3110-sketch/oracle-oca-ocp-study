@@ -1,0 +1,210 @@
+---
+title: "Ngày 3 · Quản lý instance"
+description: Khởi động và tắt instance đúng cách, quản lý pfile/spfile và tham số khởi tạo, đọc alert log và dùng ADR/ADRCI khi có sự cố.
+sidebar:
+  order: 3
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Mô tả được ba giai đoạn startup (NOMOUNT, MOUNT, OPEN) và việc Oracle làm ở mỗi giai đoạn.
+- Chọn đúng chế độ SHUTDOWN cho từng tình huống và biết chế độ nào cần instance recovery.
+- Phân biệt pfile và spfile, sửa tham số với `SCOPE` phù hợp, biết tham số static và dynamic.
+- Tìm alert log, trace file trong ADR và dùng ADRCI để xem sự cố.
+
+## Khái niệm chính
+
+### Quy trình startup
+
+**Startup** đưa database từ trạng thái tắt lên mở qua ba bước. Mỗi bước có thể dừng lại để làm việc quản trị.
+
+| Giai đoạn | Oracle làm gì | Dùng để |
+|---|---|---|
+| **NOMOUNT** | Đọc parameter file, cấp phát SGA, khởi động background process, mở alert log và trace file | Tạo database, tạo lại control file, restore control file |
+| **MOUNT** | Đọc control file (vị trí theo `CONTROL_FILES`), biết tên và vị trí datafile, redo log | Đổi tên/di chuyển datafile offline, bật/tắt ARCHIVELOG, full database recovery, bật Flashback Database |
+| **OPEN** | Mở datafile và online redo log; nếu cần, SMON làm instance recovery | Người dùng làm việc bình thường |
+
+```sql title="Các biến thể STARTUP"
+STARTUP                       -- tới OPEN
+STARTUP NOMOUNT
+STARTUP MOUNT
+ALTER DATABASE MOUNT;          -- từ NOMOUNT lên MOUNT
+ALTER DATABASE OPEN;           -- từ MOUNT lên OPEN
+ALTER DATABASE OPEN READ ONLY;
+STARTUP RESTRICT               -- chỉ user có quyền RESTRICTED SESSION được vào
+STARTUP FORCE                  -- SHUTDOWN ABORT rồi STARTUP
+STARTUP PFILE='/tmp/initorcl.ora'
+STARTUP UPGRADE                -- dùng khi nâng cấp
+```
+
+Không thể đi lùi bằng `ALTER DATABASE` (ví dụ từ OPEN về MOUNT); phải SHUTDOWN rồi STARTUP lại ở mức mong muốn. Chế độ restricted có thể bật khi đang mở: `ALTER SYSTEM ENABLE RESTRICTED SESSION;` (session đang có không bị ngắt).
+
+### Thứ tự tìm parameter file
+
+Khi `STARTUP` không có `PFILE=`, Oracle tìm trong `$ORACLE_HOME/dbs` (Linux/Unix) theo thứ tự:
+
+1. `spfile<SID>.ora`
+2. `spfile.ora`
+3. `init<SID>.ora`
+
+Trong đó `<SID>` là giá trị biến `ORACLE_SID`. Nếu không thấy file nào, startup lỗi.
+
+### pfile và spfile
+
+| | pfile (`init<SID>.ora`) | spfile (`spfile<SID>.ora`) |
+|---|---|---|
+| Định dạng | Text, sửa bằng trình soạn thảo | Binary, chỉ sửa bằng `ALTER SYSTEM` |
+| `ALTER SYSTEM ... SCOPE=SPFILE` | Không lưu được | Lưu được, có hiệu lực lần startup sau |
+| Vị trí | Trên máy chạy lệnh STARTUP | Trên server (có thể trong ASM) |
+| RMAN backup | Không | Có (`BACKUP SPFILE`, autobackup cùng control file) |
+
+```sql title="Chuyển đổi giữa pfile và spfile"
+CREATE PFILE = '/tmp/initorcl.ora' FROM SPFILE;
+CREATE SPFILE FROM PFILE = '/tmp/initorcl.ora';
+CREATE PFILE = '/tmp/init_mem.ora' FROM MEMORY;   -- lấy giá trị đang chạy
+```
+
+<Aside type="tip">
+Khi sửa sai tham số trong spfile khiến instance không lên được: tạo pfile từ spfile (`CREATE PFILE FROM SPFILE` chạy được khi instance tắt, kết nối `/ as sysdba`), sửa pfile, `STARTUP PFILE=...`, rồi `CREATE SPFILE FROM PFILE`.
+</Aside>
+
+### Tham số khởi tạo
+
+Có khoảng hơn 300 tham số được tài liệu hóa, chia thành **basic** (khoảng 30 tham số nên đặt, như `DB_NAME`, `CONTROL_FILES`, `DB_BLOCK_SIZE`, `PROCESSES`, `SGA_TARGET`, `PGA_AGGREGATE_TARGET`, `UNDO_TABLESPACE`, `COMPATIBLE`) và **advanced**.
+
+- **Static**: chỉ đổi được trong spfile/pfile, có hiệu lực sau restart (ví dụ `PROCESSES`, `DB_BLOCK_SIZE` không bao giờ đổi được sau khi tạo DB, `MEMORY_MAX_TARGET`).
+- **Dynamic**: đổi được khi đang chạy, ở mức system và/hoặc session.
+
+```sql title="ALTER SYSTEM với SCOPE"
+ALTER SYSTEM SET undo_retention = 1800 SCOPE = BOTH;     -- mặc định khi dùng spfile
+ALTER SYSTEM SET processes = 500 SCOPE = SPFILE;         -- tham số static
+ALTER SYSTEM SET db_file_multiblock_read_count = 64 SCOPE = MEMORY;
+ALTER SYSTEM SET sort_area_size = 1048576 DEFERRED;      -- chỉ áp dụng cho session mới
+ALTER SESSION SET nls_date_format = 'DD/MM/YYYY HH24:MI:SS';
+ALTER SYSTEM RESET open_cursors SCOPE = SPFILE;          -- xóa khỏi spfile, về mặc định
+```
+
+- `SCOPE=MEMORY`: chỉ instance hiện tại, mất khi restart.
+- `SCOPE=SPFILE`: chỉ ghi vào spfile; bắt buộc với tham số static.
+- `SCOPE=BOTH`: cả hai; là mặc định nếu instance khởi động bằng spfile. Nếu khởi động bằng pfile thì mặc định là MEMORY và không dùng được SPFILE/BOTH.
+
+Trong CDB, tham số có `ISPDB_MODIFIABLE = TRUE` có thể đặt riêng trong từng PDB; giá trị này được lưu trong dictionary của PDB, đi theo PDB khi unplug.
+
+### SHUTDOWN
+
+| Chế độ | Session mới | Chờ session hiện có thoát? | Chờ transaction kết thúc? | Checkpoint, đóng file sạch? | Instance recovery lần sau? |
+|---|---|---|---|---|---|
+| **NORMAL** (mặc định) | Không | Có | Có | Có | Không |
+| **TRANSACTIONAL** | Không | Không | Có, sau đó ngắt session | Có | Không |
+| **IMMEDIATE** | Không | Không | Không, rollback transaction dở | Có | Không |
+| **ABORT** | Không | Không | Không | Không | **Có** |
+
+NORMAL, TRANSACTIONAL, IMMEDIATE tạo ra **consistent shutdown** (clean). ABORT giống mất điện: không checkpoint, không rollback, lần startup sau SMON phải roll forward bằng online redo rồi rollback transaction chưa commit. ABORT không làm hỏng database, nhưng không dùng trước khi sao lưu nguội (cold backup).
+
+### Alert log và ADR
+
+**ADR** (Automatic Diagnostic Repository) là cấu trúc thư mục thống nhất chứa dữ liệu chẩn đoán cho database, ASM, listener… Gốc ADR do tham số `DIAGNOSTIC_DEST` xác định (mặc định `$ORACLE_BASE`).
+
+```text title="Cấu trúc ADR cho database"
+$ORACLE_BASE/diag/rdbms/<db_unique_name>/<instance_name>/
+    alert/      log.xml (alert log định dạng XML)
+    trace/      alert_<SID>.log (dạng text), file .trc của process
+    incident/   dữ liệu dump cho từng incident
+    hm/         báo cáo Health Monitor
+    cdump/      core dump
+```
+
+**Alert log** ghi theo thời gian: startup/shutdown, thay đổi tham số khác mặc định khi khởi động, `ALTER DATABASE`/`ALTER SYSTEM`, log switch, lỗi nội bộ ORA-600/ORA-7445, lỗi block hỏng, tablespace đầy… Đây là file đầu tiên DBA mở khi có sự cố.
+
+Một số khái niệm ADR: **problem** là lỗi nghiêm trọng (ví dụ ORA-600 với cùng tham số), **incident** là một lần xảy ra của problem. Oracle tự thu dữ liệu cho incident và có thể đóng gói (IPS) gửi Oracle Support.
+
+```bash title="ADRCI cơ bản"
+adrci
+adrci> show homes
+adrci> set home diag/rdbms/orcl/orcl
+adrci> show alert -tail 50
+adrci> show alert -tail -f          # theo dõi liên tục
+adrci> show problem
+adrci> show incident
+adrci> ips pack incident 12345 in /tmp
+```
+
+Tham số `ENABLE_DDL_LOGGING = TRUE` ghi các lệnh DDL vào log riêng trong ADR (thư mục `log/ddl`).
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Trạng thái instance | `V$INSTANCE` (STATUS: STARTED, MOUNTED, OPEN) |
+| Giá trị tham số hiện tại của session | `V$PARAMETER`, `SHOW PARAMETER` |
+| Giá trị ở mức instance | `V$SYSTEM_PARAMETER` |
+| Giá trị trong spfile | `V$SPPARAMETER` |
+| Tham số có sửa được không | Cột `ISSES_MODIFIABLE`, `ISSYS_MODIFIABLE`, `ISPDB_MODIFIABLE` trong `V$PARAMETER` |
+| Đang dùng spfile không | `SHOW PARAMETER spfile` (rỗng nghĩa là dùng pfile) |
+| Vị trí ADR, alert log | `V$DIAG_INFO` |
+
+```sql title="Kiểm tra tham số và ADR"
+SQL> SELECT name, value, isses_modifiable, issys_modifiable, ispdb_modifiable
+  2  FROM v$parameter WHERE name IN ('processes','undo_retention','open_cursors');
+
+NAME            VALUE  ISSES ISSYS_MOD ISPDB
+--------------- ------ ----- --------- -----
+processes       320    FALSE FALSE     FALSE
+open_cursors    300    FALSE IMMEDIATE TRUE
+undo_retention  900    FALSE IMMEDIATE TRUE
+
+SQL> SELECT name, value FROM v$diag_info WHERE name IN ('Diag Trace','Diag Alert');
+
+NAME        VALUE
+----------- ------------------------------------------
+Diag Trace  /u01/app/oracle/diag/rdbms/orcl/orcl/trace
+Diag Alert  /u01/app/oracle/diag/rdbms/orcl/orcl/alert
+```
+
+`ISSYS_MODIFIABLE`: `IMMEDIATE` (có hiệu lực ngay cho mọi session), `DEFERRED` (chỉ session mới, phải dùng `DEFERRED`), `FALSE` (static).
+
+## Điểm hay ra thi
+
+- NOMOUNT đọc parameter file; MOUNT đọc control file; OPEN mở datafile và online redo log.
+- Đổi chế độ ARCHIVELOG và đổi tên datafile hệ thống phải làm ở MOUNT. Tạo lại control file làm ở NOMOUNT.
+- Thứ tự tìm: `spfile<SID>.ora` → `spfile.ora` → `init<SID>.ora`.
+- `SCOPE=SPFILE` bắt buộc với tham số static; `SCOPE=BOTH` mặc định khi có spfile; khởi động bằng pfile thì không dùng được `SCOPE=SPFILE`.
+- SHUTDOWN TRANSACTIONAL chờ transaction kết thúc nhưng không chờ session thoát; IMMEDIATE rollback ngay; chỉ ABORT cần instance recovery.
+- STARTUP FORCE = SHUTDOWN ABORT + STARTUP.
+- Alert log text nằm ở thư mục `trace`, bản XML nằm ở thư mục `alert` của ADR. Vị trí gốc theo `DIAGNOSTIC_DEST` (thay thế `BACKGROUND_DUMP_DEST` cũ).
+- `CREATE PFILE FROM MEMORY` tạo pfile từ giá trị đang chạy, kể cả khi spfile bị mất.
+
+## Khác biệt 12c → 19c
+
+- Từ 12.2 có thể lưu tham số riêng cho từng PDB và lưu trạng thái mở của PDB bằng `ALTER PLUGGABLE DATABASE ... SAVE STATE` để PDB tự mở khi CDB khởi động.
+- Từ 12c, `BACKGROUND_DUMP_DEST`/`USER_DUMP_DEST` đã deprecated (đã như vậy từ 11g), mọi đường dẫn đi theo ADR.
+- 19c không thay đổi cơ chế startup/shutdown so với 12c.
+
+## Tự kiểm tra
+
+1. Bạn cần bật ARCHIVELOG mode. Viết chuỗi lệnh đầy đủ từ lúc database đang mở.
+2. Một DBA chạy `ALTER SYSTEM SET processes=600;` và nhận lỗi ORA-02095. Nguyên nhân và cách sửa?
+3. Instance khởi động bằng pfile. DBA chạy `ALTER SYSTEM SET open_cursors=500 SCOPE=BOTH;`. Điều gì xảy ra?
+4. Có giao dịch dài 2 giờ đang chạy, bạn cần tắt database trong 5 phút và không muốn instance recovery. Chọn chế độ nào?
+5. Spfile vừa bị xóa nhầm khi instance vẫn đang chạy. Cách nhanh nhất để tạo lại?
+
+<details>
+<summary>Đáp án</summary>
+
+1. `SHUTDOWN IMMEDIATE; STARTUP MOUNT; ALTER DATABASE ARCHIVELOG; ALTER DATABASE OPEN;`
+2. `PROCESSES` là tham số static, không đổi được trong bộ nhớ. Dùng `ALTER SYSTEM SET processes=600 SCOPE=SPFILE;` rồi restart instance.
+3. Lỗi, vì không có spfile để ghi. Chỉ `SCOPE=MEMORY` dùng được khi khởi động bằng pfile.
+4. `SHUTDOWN IMMEDIATE`: transaction dở được rollback (có thể mất thời gian tùy lượng undo), file đóng sạch, không cần instance recovery.
+5. `CREATE SPFILE FROM MEMORY;` (hoặc tạo pfile từ memory rồi tạo spfile từ pfile).
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-04-instance/](/labs/lab-04-instance/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=instance](/luyen-thi/?exam=1z0-082&topic=instance)
+- Administrator's Guide 19c, "Starting Up and Shutting Down", "Managing Diagnostic Data": [docs.oracle.com/en/database/oracle/oracle-database/19/admin/](https://docs.oracle.com/en/database/oracle/oracle-database/19/admin/)
+- Database Reference 19c (tham số khởi tạo): [docs.oracle.com/en/database/oracle/oracle-database/19/refrn/](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/)

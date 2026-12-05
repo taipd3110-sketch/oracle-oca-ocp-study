@@ -1,0 +1,180 @@
+---
+title: "Lab 12 · Khái niệm Backup & Recovery: checkpoint, redo, instance recovery"
+description: Quan sát SCN, checkpoint, trạng thái redo log, MTTR target và tự tay gây instance failure bằng SHUTDOWN ABORT để xem SMON phục hồi. Khoảng 45 phút.
+sidebar:
+  order: 12
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~45 phút · **Bài học:** [/lessons/ocp/01-backup-recovery-khai-niem/](/lessons/ocp/01-backup-recovery-khai-niem/) · **Chủ đề thi:** 1Z0-082/083 – Backup and Recovery Concepts
+
+## Mục tiêu
+
+- Đọc SCN hiện tại, checkpoint SCN trong control file và header data file.
+- Quan sát vòng đời redo log group: CURRENT → ACTIVE → INACTIVE.
+- Hiểu `FAST_START_MTTR_TARGET` và `V$INSTANCE_RECOVERY`.
+- Gây instance failure có kiểm soát và đọc các pha roll forward / roll back trong alert log.
+- Phân loại các kiểu failure: statement, user process, network, user error, instance, media.
+
+## Chuẩn bị
+
+- Activity Guide 12c **không có practice** cho bài 12 (chỉ lý thuyết). Lab này do nhóm biên soạn để bạn thấy tận mắt các khái niệm.
+- CDB `ORCLCDB`; mọi lệnh chạy ở CDB$ROOT với `sqlplus / as sysdba`.
+
+<Aside type="caution">
+Bước 6 dùng `SHUTDOWN ABORT`. Chỉ làm trên máy lab không ai dùng chung.
+</Aside>
+
+## Các bước
+
+<Steps>
+
+1. **SCN và checkpoint**
+
+   ```sql
+   SQL> SELECT current_scn, checkpoint_change#, controlfile_change# FROM v$database;
+   SQL> SELECT file#, checkpoint_change#, TO_CHAR(checkpoint_time,'HH24:MI:SS') ckpt_time
+          FROM v$datafile_header ORDER BY file#;
+   ```
+
+   Kiểm tra: `CURRENT_SCN` luôn lớn hơn checkpoint SCN. Mọi data file đang online có cùng (hoặc gần cùng) checkpoint SCN – đó là điều kiện để database mở mà không cần recovery.
+
+2. **Ép một checkpoint và so sánh**
+
+   ```sql
+   SQL> ALTER SYSTEM CHECKPOINT;
+   SQL> SELECT checkpoint_change# FROM v$database;
+   SQL> SELECT DISTINCT checkpoint_change# FROM v$datafile_header;
+   ```
+
+   Kiểm tra: cả hai cùng tăng lên giá trị mới. CKPT cập nhật control file và header data file; DBWn ghi dirty buffer xuống đĩa.
+
+3. **Trạng thái redo log group**
+
+   ```sql
+   SQL> SELECT group#, sequence#, bytes/1024/1024 mb, members, archived, status, first_change#
+          FROM v$log ORDER BY group#;
+   SQL> ALTER SYSTEM SWITCH LOGFILE;
+   SQL> SELECT group#, sequence#, status FROM v$log ORDER BY group#;
+   ```
+
+   ```text
+   GROUP#  SEQUENCE# STATUS
+   ------ ---------- --------
+        1         10 ACTIVE
+        2         11 CURRENT
+        3          9 INACTIVE
+   ```
+
+   Kiểm tra: group vừa rời khỏi CURRENT chuyển ACTIVE (vẫn cần cho instance recovery vì checkpoint chưa phủ hết). Sau `ALTER SYSTEM CHECKPOINT` nó chuyển INACTIVE.
+
+4. **MTTR target và ước lượng thời gian recovery**
+
+   ```sql
+   SQL> SHOW PARAMETER fast_start_mttr_target
+   SQL> SELECT target_mttr, estimated_mttr, recovery_estimated_ios, actual_redo_blks, target_redo_blks
+          FROM v$instance_recovery;
+   SQL> ALTER SYSTEM SET fast_start_mttr_target = 60 SCOPE = MEMORY;
+   SQL> SELECT target_mttr, estimated_mttr FROM v$instance_recovery;
+   ```
+
+   Kiểm tra: `ESTIMATED_MTTR` là số giây Oracle dự đoán cần để instance recovery nếu crash lúc này. Đặt MTTR nhỏ khiến DBWn ghi tích cực hơn (incremental checkpoint).
+
+5. **Tạo một transaction chưa commit**
+
+   Mở terminal thứ hai:
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE TABLE crash_demo AS SELECT * FROM dba_objects WHERE ROWNUM <= 20000;
+   SQL> UPDATE crash_demo SET object_name = 'CHUA_COMMIT';
+   20000 rows updated.
+   ```
+
+   Không commit. Một transaction khác đã commit:
+
+   ```sql
+   SQL> -- terminal thứ ba
+   SQL> CREATE TABLE crash_ok (id NUMBER);
+   SQL> INSERT INTO crash_ok VALUES (1);
+   SQL> COMMIT;
+   ```
+
+6. **Gây instance failure**
+
+   Ở terminal SYS:
+
+   ```sql
+   SQL> SHUTDOWN ABORT
+   ORACLE instance shut down.
+   SQL> STARTUP
+   ```
+
+   Kiểm tra: startup thành công, không cần lệnh RECOVER nào. Terminal thứ hai nhận ORA-03113 khi chạy lệnh tiếp.
+
+7. **Đọc instance recovery trong alert log**
+
+   ```bash
+   $ grep -nE "Beginning crash recovery|Started redo scan|Completed redo scan|Started redo application|Completed redo application|Completed crash recovery|SMON: enabling tx recovery" \
+       $ORACLE_BASE/diag/rdbms/orclcdb/ORCLCDB/trace/alert_ORCLCDB.log | tail -10
+   ```
+
+   ```text
+   Beginning crash recovery of 1 threads
+   Started redo scan
+   Completed redo scan
+    read 1234 KB redo, 456 data blocks need recovery
+   Started redo application at ...
+   Completed redo application of 0.98MB
+   Completed crash recovery at ...
+   ```
+
+   Kiểm tra: pha **roll forward** dùng online redo log (đó là lý do redo group ACTIVE quan trọng). Pha **roll back** do SMON/transaction recovery làm sau khi database đã mở.
+
+8. **Xác nhận kết quả của từng transaction**
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT COUNT(*) FROM crash_ok;                                        -- 1
+   SQL> SELECT COUNT(*) FROM crash_demo WHERE object_name = 'CHUA_COMMIT';    -- 0
+   ```
+
+   Kiểm tra: transaction đã commit được giữ (durability), transaction chưa commit bị rollback (atomicity).
+
+9. **Phân loại failure (đọc và tự trả lời)**
+
+   | Tình huống | Loại failure | Ai/ cái gì xử lý |
+   |---|---|---|
+   | Insert vi phạm constraint | Statement failure | Oracle tự rollback câu lệnh |
+   | Người dùng tắt máy khi đang chạy transaction | User process failure | PMON dọn session, rollback |
+   | Listener chết | Network failure | DBA khởi động lại listener, dùng nhiều listener |
+   | Lỡ tay `DROP TABLE` | User error | Flashback Drop, Flashback Table, restore |
+   | Mất điện, `SHUTDOWN ABORT` | Instance failure | SMON tự động instance recovery |
+   | Mất data file / đĩa hỏng | Media failure | DBA restore + recover (Lab 15) |
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SELECT status FROM v$instance;          -- OPEN
+SQL> SELECT name, open_mode FROM v$pdbs;     -- ORCLPDB1 READ WRITE (nhờ SAVE STATE ở Lab 04)
+SQL> SELECT COUNT(*) FROM v$recover_file;    -- 0: không file nào cần media recovery
+```
+
+## Dọn dẹp
+
+```sql
+SQL> ALTER SYSTEM SET fast_start_mttr_target = 0 SCOPE = MEMORY;   -- hoặc giá trị cũ bạn ghi ở bước 4
+$ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+SQL> DROP TABLE crash_demo PURGE;
+SQL> DROP TABLE crash_ok PURGE;
+```
+
+Nếu ORCLPDB1 chưa tự mở sau startup: `ALTER PLUGGABLE DATABASE orclpdb1 OPEN;`.
+
+## Câu hỏi suy ngẫm
+
+- Vì sao instance recovery chỉ cần online redo log mà không cần archived log?
+- Nếu mất **toàn bộ** member của redo group ở trạng thái ACTIVE trong lúc crash, chuyện gì xảy ra?
+- `FAST_START_MTTR_TARGET` thấp có cái giá gì về hiệu năng?

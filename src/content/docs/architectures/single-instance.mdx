@@ -1,0 +1,204 @@
+---
+title: Single instance
+description: Kiến trúc single instance Oracle 19c, yêu cầu phần cứng và các bước cài đặt silent trên Oracle Linux 8, kiểm tra sau cài và vận hành.
+sidebar:
+  order: 1
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+## Định nghĩa và khi nào dùng
+
+**Single instance** là mô hình một instance (bộ nhớ SGA + các background process) mở một database (tập file trên đĩa) trên một máy chủ. Đây là mô hình phổ biến nhất và là nền cho mọi mô hình khác.
+
+Dùng khi:
+- Môi trường dev/test, lab ôn thi.
+- Ứng dụng chấp nhận downtime vài giờ khi hỏng phần cứng (RTO tính bằng giờ), dựa vào RMAN backup.
+- Kết hợp Data Guard khi cần DR mà không cần RAC.
+
+## Thành phần
+
+| Thành phần | Vai trò |
+| --- | --- |
+| SGA | Bộ nhớ dùng chung: buffer cache, shared pool, redo log buffer, large/java/streams pool |
+| PGA | Bộ nhớ riêng từng server process: sort, hash join, session data |
+| Background process | `PMON`, `SMON`, `DBWn`, `LGWR`, `CKPT`, `ARCn`, `LREG`, `MMON`, `RECO`... |
+| Control file | Cấu trúc vật lý của DB, SCN, lịch sử backup RMAN |
+| Datafile, tempfile | Dữ liệu, temp |
+| Online redo log | Ghi mọi thay đổi để phục hồi |
+| Parameter file, password file | Cấu hình khởi động, xác thực SYSDBA từ xa |
+| Listener | Nhận kết nối mạng và chuyển cho server process |
+
+## Sơ đồ
+
+```text
+           Client (SQL*Net)
+                 |
+            [ Listener :1521 ]
+                 |
+   +-------------v---------------------------------------+
+   |  INSTANCE (ORACLE_SID=ORCL)                         |
+   |  +-----------------------------------------------+  |
+   |  | SGA: Buffer cache | Shared pool | Redo buffer |  |
+   |  +-----------------------------------------------+  |
+   |  Server process (PGA) ...                           |
+   |  PMON SMON DBWn LGWR CKPT ARCn LREG MMON ...        |
+   +--------|-----------|------------|-------------------+
+            v           v            v
+      Datafiles    Online redo   Control files ---> Archived logs / FRA
+```
+
+## Yêu cầu phần cứng và OS
+
+| Hạng mục | Tối thiểu (lab) | Khuyến nghị (production nhỏ) |
+| --- | --- | --- |
+| CPU | 2 core x86-64 | 8+ core |
+| RAM | 2 GB (8 GB thoải mái cho CDB) | 32 GB+ |
+| Swap | 1-2 GB RAM: 1,5 lần RAM; 2-16 GB: bằng RAM; trên 16 GB: 16 GB | Như bên trái, nếu dùng HugePages thì swap ít khi dùng |
+| `/tmp` | 1 GB | 1 GB+ |
+| Oracle home | ~10 GB (EE, kể cả RU) | 20 GB để chứa patch |
+| Datafile, FRA | Tùy dữ liệu | Tách đĩa/LUN cho data, redo, FRA |
+| OS | Oracle Linux 8.x, 19c RU 19.7+ | OL8 mới nhất, UEK |
+
+Các gói và tham số kernel do RPM `oracle-database-preinstall-19c` thiết lập (tạo user `oracle`, group, `sysctl`, `limits`).
+
+## Các bước cài đặt (19c trên OL8, silent)
+
+<Steps>
+
+1. **Chuẩn bị OS** (root): cài preinstall RPM, tạo thư mục, đặt mật khẩu cho `oracle`.
+
+   ```bash
+   dnf install -y oracle-database-preinstall-19c
+   mkdir -p /u01/app/oracle/product/19.0.0/dbhome_1 /u02/oradata /u03/fra
+   chown -R oracle:oinstall /u01 /u02 /u03
+   chmod -R 775 /u01 /u02 /u03
+   passwd oracle
+   # hostname phải resolve được
+   echo "192.168.56.10 dbhost.example.com dbhost" >> /etc/hosts
+   ```
+
+2. **Giải nén phần mềm** (oracle). Từ 18c, Oracle home là file zip, giải nén thẳng vào thư mục home.
+
+   ```bash
+   cd /u01/app/oracle/product/19.0.0/dbhome_1
+   unzip -q /stage/LINUX.X64_193000_db_home.zip
+   # cập nhật OPatch mới nhất trước khi apply RU
+   rm -rf OPatch && unzip -q /stage/p6880880_190000_Linux-x86-64.zip
+   ```
+
+3. **Cài phần mềm bằng response file** (oracle), kèm RU để được hỗ trợ trên OL8.
+
+   ```bash
+   export CV_ASSUME_DISTID=OEL7.8      # chỉ cần nếu không dùng -applyRU
+   ./runInstaller -silent -applyRU /stage/<RU_patch_dir> \
+     oracle.install.option=INSTALL_DB_SWONLY \
+     UNIX_GROUP_NAME=oinstall \
+     INVENTORY_LOCATION=/u01/app/oraInventory \
+     ORACLE_HOME=/u01/app/oracle/product/19.0.0/dbhome_1 \
+     ORACLE_BASE=/u01/app/oracle \
+     oracle.install.db.InstallEdition=EE \
+     oracle.install.db.OSDBA_GROUP=dba \
+     oracle.install.db.OSOPER_GROUP=oper \
+     oracle.install.db.OSBACKUPDBA_GROUP=backupdba \
+     oracle.install.db.OSDGDBA_GROUP=dgdba \
+     oracle.install.db.OSKMDBA_GROUP=kmdba \
+     oracle.install.db.OSRACDBA_GROUP=racdba \
+     SECURITY_UPDATES_VIA_MYORACLESUPPORT=false \
+     DECLINE_SECURITY_UPDATES=true
+   ```
+
+   Có thể ghi các khóa trên vào file và dùng `-responseFile /path/db_install.rsp` (mẫu ở `install/response/db_install.rsp`).
+
+4. **Chạy root script** (root) theo thông báo của installer.
+
+   ```bash
+   /u01/app/oraInventory/orainstRoot.sh
+   /u01/app/oracle/product/19.0.0/dbhome_1/root.sh
+   ```
+
+5. **Tạo listener** (oracle).
+
+   ```bash
+   netca -silent -responseFile $ORACLE_HOME/assistants/netca/netca.rsp
+   lsnrctl status
+   ```
+
+6. **Tạo database bằng DBCA silent** (oracle). Ví dụ CDB có một PDB, ARCHIVELOG bật sẵn.
+
+   ```bash
+   dbca -silent -createDatabase \
+     -templateName General_Purpose.dbc \
+     -gdbName ORCL -sid ORCL \
+     -createAsContainerDatabase true -numberOfPDBs 1 -pdbName PDB1 \
+     -sysPassword 'Str0ng#Pass' -systemPassword 'Str0ng#Pass' -pdbAdminPassword 'Str0ng#Pass' \
+     -characterSet AL32UTF8 -nationalCharacterSet AL16UTF16 \
+     -storageType FS -datafileDestination /u02/oradata \
+     -recoveryAreaDestination /u03/fra -recoveryAreaSize 20480 \
+     -enableArchive true \
+     -memoryMgmtType AUTO_SGA -totalMemory 4096 \
+     -redoLogFileSize 512 \
+     -emConfiguration NONE -ignorePreReqs
+   ```
+
+7. **Thiết lập môi trường và tự khởi động** (oracle, root).
+
+   ```bash
+   cat >> ~/.bash_profile <<'EOF'
+   export ORACLE_BASE=/u01/app/oracle
+   export ORACLE_HOME=$ORACLE_BASE/product/19.0.0/dbhome_1
+   export ORACLE_SID=ORCL
+   export PATH=$ORACLE_HOME/bin:$PATH
+   EOF
+   # /etc/oratab: đổi ORCL:...:N thành :Y rồi dùng dbstart/dbshut trong một systemd unit
+   ```
+
+</Steps>
+
+<Aside type="caution">
+Không có Grid Infrastructure thì không có cơ chế tự khởi động lại DB khi process chết. Nếu cần, cài [Oracle Restart](/architectures/oracle-restart/) trước khi tạo database.
+</Aside>
+
+## Kiểm tra sau cài đặt
+
+```bash
+$ORACLE_HOME/OPatch/opatch lspatches          # RU đã áp
+lsnrctl status                                 # service ORCL và PDB1 READY
+```
+
+```sql
+SELECT instance_name, status, version_full FROM v$instance;
+SELECT name, open_mode, log_mode, cdb FROM v$database;
+SHOW PDBS
+SELECT * FROM dba_registry_sqlpatch ORDER BY action_time DESC;   -- datapatch đã chạy
+SELECT comp_name, status FROM dba_registry;                       -- mọi component VALID
+SELECT COUNT(*) FROM dba_objects WHERE status = 'INVALID';
+```
+
+Việc nên làm tiếp: multiplex control file và redo log, cấu hình RMAN ([sổ tay RMAN](/commands/rman-backup-recovery/)), lưu trạng thái PDB (`SAVE STATE`), cấu hình HugePages.
+
+## Lỗi thường gặp
+
+| Lỗi | Nguyên nhân | Cách xử lý |
+| --- | --- | --- |
+| `[INS-08101] Unexpected error while executing the action at state: 'supportedOSCheck'` | 19.3 trên OL8 | `CV_ASSUME_DISTID=OEL7.8` hoặc `-applyRU` |
+| `[INS-13014] Target environment does not meet some optional requirements` | Thiếu swap, package | Đọc log trong `/tmp/InstallActions*`, sửa hoặc `-ignorePrereqFailure` nếu chỉ là lab |
+| `ORA-00845: MEMORY_TARGET not supported on this system` | `/dev/shm` nhỏ hơn `memory_target` | Dùng ASMM (`sga_target`) hoặc tăng `/dev/shm` |
+| `ORA-27125: unable to create shared memory segment` | `memlock`/HugePages sai | Kiểm tra `limits.conf`, `vm.nr_hugepages` |
+| DBCA dừng ở `ORA-12547: TNS:lost contact` | Thiếu thư viện hoặc relink lỗi | `relink all`, kiểm tra `libaio`, `libnsl` |
+| `ORA-01078` + `LRM-00109` | Không tìm thấy parameter file | Kiểm tra `ORACLE_SID`, `$ORACLE_HOME/dbs` |
+
+## Lệnh vận hành
+
+| Việc | Lệnh |
+| --- | --- |
+| Bật/tắt | `STARTUP`, `SHUTDOWN IMMEDIATE` ([chi tiết](/commands/startup-shutdown-tham-so/)) |
+| Kiểm tra hằng ngày | [Giám sát hằng ngày](/commands/monitor-hang-ngay/) |
+| Backup | `rman target /` → `BACKUP DATABASE PLUS ARCHIVELOG;` |
+| Vá RU | `opatch apply` (DB tắt) → `STARTUP` → `datapatch -verbose` |
+| Alert log | `adrci> show alert -tail 50` |
+
+## Tham khảo
+
+- [Database Installation Guide for Linux 19c](https://docs.oracle.com/en/database/oracle/oracle-database/19/ladbi/)
+- Bài học: [Kiến trúc Oracle Database](/lessons/oca/01-kien-truc/)

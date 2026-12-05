@@ -1,0 +1,252 @@
+---
+title: "Lab 16 · Di chuyển dữ liệu: Data Pump, SQL*Loader, external table"
+description: Export schema HR bằng expdp, import một bảng sang schema khác bằng REMAP_SCHEMA, nạp file CSV bằng SQL*Loader (express mode, conventional và direct path), đọc file qua external table. Khoảng 60 phút.
+sidebar:
+  order: 16
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~60 phút · **Bài học:** [/lessons/oca/11-data-movement/](/lessons/oca/11-data-movement/) · **Chủ đề thi:** 1Z0-082 – Moving Data
+
+## Mục tiêu
+
+- Tạo directory object và cấp quyền cho Data Pump.
+- Export schema bằng `expdp`, import có chọn lọc bằng `impdp` với `REMAP_SCHEMA`, `TABLES`.
+- Nạp dữ liệu bằng SQL*Loader: express mode (không control file), control file với conventional path và direct path; hiểu ảnh hưởng đến constraint.
+- Đọc file phẳng bằng external table `ORACLE_LOADER` và unload bằng `ORACLE_DATAPUMP`.
+
+## Chuẩn bị
+
+- DBA1, HR trong ORCLPDB1.
+- Activity Guide dùng directory `DATA_PUMP_DIR` của non-CDB và bảng của schema mẫu OE (`PRODUCT_DESCRIPTIONS`, `INVENTORIES`). Schema OE không cài sẵn trong 19c nên lab tự tạo bảng tương tự trong schema DBA1. Trong CDB, mỗi PDB có `DATA_PUMP_DIR` riêng trỏ tới thư mục theo GUID của PDB; để dễ tìm file, lab tạo directory mới.
+
+```bash
+$ mkdir -p /u01/app/oracle/lab_dp /home/oracle/lab16
+```
+
+## Các bước
+
+<Steps>
+
+1. **Directory object và quyền**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> SELECT directory_name, directory_path FROM dba_directories WHERE directory_name = 'DATA_PUMP_DIR';
+   SQL> CREATE OR REPLACE DIRECTORY lab_dp AS '/u01/app/oracle/lab_dp';
+   SQL> GRANT READ, WRITE ON DIRECTORY lab_dp TO dba1;
+   SQL> exit
+   ```
+
+   Kiểm tra: directory object chỉ là con trỏ – Oracle không kiểm tra thư mục có tồn tại khi tạo; user OS `oracle` phải có quyền ghi vào thư mục đó.
+
+2. **Export schema HR**
+
+   ```bash
+   $ expdp dba1/oracle_4U@localhost:1521/orclpdb1 \
+       DIRECTORY=lab_dp DUMPFILE=hrexp%U.dmp LOGFILE=hrexp.log SCHEMAS=hr
+   ```
+
+   Kết quả mong đợi (rút gọn):
+
+   ```text
+   Starting "DBA1"."SYS_EXPORT_SCHEMA_01": dba1/********@localhost:1521/orclpdb1 ...
+   . . exported "HR"."EMPLOYEES"        17.08 KB     107 rows
+   . . exported "HR"."LOCATIONS"         8.437 KB      23 rows
+   ...
+   Master table "DBA1"."SYS_EXPORT_SCHEMA_01" successfully loaded/unloaded
+   Dump file set for DBA1.SYS_EXPORT_SCHEMA_01 is:
+     /u01/app/oracle/lab_dp/hrexp01.dmp
+   Job "DBA1"."SYS_EXPORT_SCHEMA_01" successfully completed at ...
+   ```
+
+   Kiểm tra: `ls -l /u01/app/oracle/lab_dp`. DBA1 export được schema người khác nhờ role `DATAPUMP_EXP_FULL_DATABASE` (nằm trong DBA).
+
+3. **Import bảng EMPLOYEES vào schema DBA1**
+
+   ```bash
+   $ impdp dba1/oracle_4U@localhost:1521/orclpdb1 \
+       DIRECTORY=lab_dp DUMPFILE=hrexp01.dmp LOGFILE=empimport.log \
+       TABLES=hr.employees REMAP_SCHEMA=hr:dba1
+   ```
+
+   ```text
+   . . imported "DBA1"."EMPLOYEES"      17.08 KB     107 rows
+   ...
+   ORA-39083: Object type REF_CONSTRAINT failed to create ...    (có thể xuất hiện)
+   Job "DBA1"."SYS_IMPORT_TABLE_01" completed with N error(s)
+   ```
+
+   Kiểm tra:
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT COUNT(*) FROM employees;     -- 107
+   ```
+
+   Lỗi foreign key là bình thường: EMPLOYEES tham chiếu DEPARTMENTS, JOBS không được import theo.
+
+4. **Thử các tham số hữu ích**
+
+   ```bash
+   $ impdp dba1/oracle_4U@localhost:1521/orclpdb1 DIRECTORY=lab_dp DUMPFILE=hrexp01.dmp \
+       SQLFILE=hr_ddl.sql INCLUDE=TABLE
+   $ head -30 /u01/app/oracle/lab_dp/hr_ddl.sql
+   $ impdp dba1/oracle_4U@localhost:1521/orclpdb1 DIRECTORY=lab_dp DUMPFILE=hrexp01.dmp \
+       TABLES=hr.jobs REMAP_SCHEMA=hr:dba1 REMAP_TABLE=hr.jobs:jobs_bk TABLE_EXISTS_ACTION=REPLACE
+   ```
+
+   Kiểm tra: `SQLFILE` chỉ sinh DDL, không import gì. Bảng `DBA1.JOBS_BK` có 19 dòng.
+
+5. **Chuẩn bị bảng cho SQL*Loader**
+
+   ```sql
+   SQL> CREATE TABLE product_descriptions (
+          product_id NUMBER(6), language_id VARCHAR2(3),
+          translated_name VARCHAR2(50), translated_description VARCHAR2(2000));
+   SQL> CREATE TABLE warehouses (warehouse_id NUMBER(3) PRIMARY KEY, warehouse_name VARCHAR2(35));
+   SQL> INSERT INTO warehouses SELECT level, 'WH ' || level FROM dual CONNECT BY level <= 9;
+   SQL> COMMIT;
+   SQL> CREATE TABLE inventories (
+          warehouse_id NUMBER(3) CONSTRAINT inv_wh_fk REFERENCES warehouses,
+          product_id NUMBER(6), quantity_on_hand NUMBER(8),
+          CONSTRAINT inv_pk PRIMARY KEY (warehouse_id, product_id));
+   SQL> exit
+   ```
+
+6. **Express mode: nạp không cần control file**
+
+   ```bash
+   $ cd /home/oracle/lab16
+   $ cat > product_descriptions.dat <<'EOF'
+   4001,US,Lab Widget,Widget for lab 16
+   4002,US,Lab Gadget,Gadget for lab 16
+   4003,US,Lab Gizmo,Gizmo for lab 16
+   EOF
+   $ sqlldr dba1/oracle_4U@localhost:1521/orclpdb1 TABLE=product_descriptions
+   ```
+
+   ```text
+   Express Mode Load, Table: PRODUCT_DESCRIPTIONS
+   Path used:      External Table, DEGREE_OF_PARALLELISM=AUTO
+   Table PRODUCT_DESCRIPTIONS:
+     3 Rows successfully loaded.
+   ```
+
+   Kiểm tra: express mode tìm file `<tên bảng>.dat` trong thư mục hiện tại, mặc định phân tách bằng dấu phẩy, và ưu tiên dùng external table; nếu không tạo được directory tạm (như guide gặp `SQL*Loader-816`), nó tự chuyển sang direct path. Xem file `product_descriptions.log`.
+
+7. **Control file, conventional path**
+
+   Tương đương `lab_16_02_02.ctl` của guide:
+
+   ```bash
+   $ cat > inv.ctl <<'EOF'
+   LOAD DATA
+   INFILE 'inv.dat'
+   APPEND
+   INTO TABLE inventories
+   FIELDS TERMINATED BY ','
+   (warehouse_id, product_id, quantity_on_hand)
+   EOF
+   $ printf "1,1001,7\n2,1001,7\n501,1001,7\n502,1001,7\n3,1002,7\n" > inv.dat
+   $ sqlldr dba1/oracle_4U@localhost:1521/orclpdb1 CONTROL=inv.ctl
+   $ grep -E "loaded|Rejected|ORA-" inv.log
+   ```
+
+   ```text
+   Record 3: Rejected - Error on table INVENTORIES.
+   ORA-02291: integrity constraint (DBA1.INV_WH_FK) violated - parent key not found
+     3 Rows successfully loaded.
+     2 Rows not loaded due to data errors.
+   ```
+
+   Kiểm tra: các dòng kho 501, 502 nằm trong `inv.bad`.
+
+8. **Direct path và constraint**
+
+   ```bash
+   $ printf "501,1002,7\n502,1002,7\n" > inv.dat
+   $ sqlldr dba1/oracle_4U@localhost:1521/orclpdb1 CONTROL=inv.ctl DIRECT=TRUE
+   $ grep -iE "loaded|constraint|disabled" inv.log
+   ```
+
+   Kiểm tra trong SQL*Plus:
+
+   ```sql
+   SQL> SELECT constraint_name, status, validated FROM user_constraints WHERE table_name = 'INVENTORIES';
+   ```
+
+   ```text
+   CONSTRAINT_NAME STATUS   VALIDATED
+   --------------- -------- -------------
+   INV_PK          ENABLED  VALIDATED
+   INV_WH_FK       DISABLED NOT VALIDATED
+   ```
+
+   Direct path ghi thẳng block trên high water mark, tự **tắt** foreign key/check constraint và để nguyên trạng thái đó (trừ khi control file có `REENABLE`). PK/unique/NOT NULL vẫn được kiểm tra. Đây là lý do 2 dòng sai được nạp.
+
+9. **External table**
+
+   ```bash
+   $ cp /home/oracle/lab16/product_descriptions.dat /u01/app/oracle/lab_dp/prod.csv
+   ```
+
+   ```sql
+   SQL> CREATE TABLE prod_ext (
+          product_id NUMBER, language_id VARCHAR2(3), translated_name VARCHAR2(50), descr VARCHAR2(200))
+        ORGANIZATION EXTERNAL (
+          TYPE ORACLE_LOADER DEFAULT DIRECTORY lab_dp
+          ACCESS PARAMETERS (RECORDS DELIMITED BY NEWLINE FIELDS TERMINATED BY ',')
+          LOCATION ('prod.csv'))
+        REJECT LIMIT UNLIMITED;
+   SQL> SELECT * FROM prod_ext;
+   SQL> CREATE TABLE emp_unload ORGANIZATION EXTERNAL (
+          TYPE ORACLE_DATAPUMP DEFAULT DIRECTORY lab_dp LOCATION ('emp_unload.dmp'))
+        AS SELECT * FROM employees;
+   ```
+
+   Kiểm tra: `SELECT` đọc trực tiếp file CSV; file `emp_unload.dmp` xuất hiện trong `/u01/app/oracle/lab_dp` và có thể dùng làm nguồn cho external table ở database khác.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SELECT 'EMPLOYEES', COUNT(*) FROM employees
+     UNION ALL SELECT 'PRODUCT_DESCRIPTIONS', COUNT(*) FROM product_descriptions
+     UNION ALL SELECT 'INVENTORIES', COUNT(*) FROM inventories
+     UNION ALL SELECT 'PROD_EXT', COUNT(*) FROM prod_ext;
+```
+
+Kết quả: 107, 3, 5, 3.
+
+## Dọn dẹp
+
+Tương đương `lab_16_cleanup.sh`, mở rộng cho các đối tượng của lab này:
+
+```sql
+$ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+SQL> DROP TABLE emp_unload PURGE;
+SQL> DROP TABLE prod_ext PURGE;
+SQL> DROP TABLE inventories PURGE;
+SQL> DROP TABLE warehouses PURGE;
+SQL> DROP TABLE product_descriptions PURGE;
+SQL> DROP TABLE jobs_bk PURGE;
+SQL> DROP TABLE employees PURGE;
+SQL> CONNECT / AS SYSDBA
+SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+SQL> DROP DIRECTORY lab_dp;
+```
+
+```bash
+$ rm -rf /u01/app/oracle/lab_dp /home/oracle/lab16
+```
+
+`CONNECT / AS SYSDBA` từ trong SQL*Plus đang chạy trên server vẫn dùng OS authentication và vào CDB$ROOT.
+
+## Câu hỏi suy ngẫm
+
+- Data Pump chạy ở phía server còn exp/imp cũ chạy ở client. Điều đó ảnh hưởng gì tới nơi đặt dump file?
+- Khi nào chọn direct path, khi nào conventional path? Direct path có sinh redo không?
+- Để chuyển một PDB sang server khác, bạn dùng Data Pump, transportable tablespace hay unplug/plug? Ưu nhược mỗi cách?

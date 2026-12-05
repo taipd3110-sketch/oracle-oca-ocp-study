@@ -11,16 +11,16 @@ export default function TodayCard() {
   const count = ROADMAP.filter(d => done[String(d.day)]).length;
   const pct = Math.round((count / ROADMAP.length) * 100);
   return (
-    <div className="today-card">
+    <section className="today-card" aria-labelledby="today-title">
       <div>
         <p className="eyebrow">Hôm nay học gì</p>
-        <h3>Ngày {next.day}: {next.title}</h3>
+        <h3 id="today-title">Ngày {next.day}: {next.title}</h3>
         <p>{next.focus}</p>
-        <a className="btn" href={url(`/roadmap/#ngay-${next.day}`)}>Mở ngày {next.day} →</a>
+        <a className="btn" href={url(`/roadmap/#ngay-${next.day}`)}>Mở ngày {next.day} <span aria-hidden="true">→</span></a>
       </div>
-      <div className="ring" style={{ ['--p' as string]: `${pct}` }} aria-label={`Hoàn thành ${count}/${ROADMAP.length} ngày`}>
-        <span>{count}/{ROADMAP.length}</span>
+      <div className="ring" role="img" style={{ ['--p' as string]: `${pct}` }} aria-label={`Hoàn thành ${count}/${ROADMAP.length} ngày`}>
+        <span aria-hidden="true">{count}/{ROADMAP.length}<small>ngày</small></span>
       </div>
-    </div>
+    </section>
   );
 }

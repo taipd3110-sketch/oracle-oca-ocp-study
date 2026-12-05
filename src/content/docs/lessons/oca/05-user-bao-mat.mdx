@@ -1,0 +1,231 @@
+---
+title: "Ngày 5 · User và bảo mật"
+description: Tạo và quản lý user, cấp quyền hệ thống và quyền đối tượng, dùng role và profile, hiểu các cách xác thực và nguyên tắc least privilege.
+sidebar:
+  order: 5
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Tạo user với tablespace mặc định, quota, profile; phân biệt common user và local user trong CDB.
+- Phân biệt các kiểu xác thực: mật khẩu, hệ điều hành, password file, schema-only.
+- Cấp và thu hồi quyền hệ thống, quyền đối tượng; hiểu khác biệt `WITH ADMIN OPTION` và `WITH GRANT OPTION`.
+- Tạo role, đặt default role, biết các role có sẵn.
+- Dùng profile để giới hạn mật khẩu và tài nguyên.
+
+## Khái niệm chính
+
+### User và schema
+
+**User** là tài khoản đăng nhập; **schema** là tập đối tượng (bảng, view, procedure…) thuộc user đó, cùng tên với user. Tạo user là tạo schema rỗng.
+
+```sql title="Tạo user"
+CREATE USER app_owner IDENTIFIED BY "Str0ng#Pass"
+  DEFAULT TABLESPACE app_data
+  TEMPORARY TABLESPACE temp
+  QUOTA 500M ON app_data
+  QUOTA 0 ON users
+  PROFILE app_profile
+  PASSWORD EXPIRE
+  ACCOUNT UNLOCK;
+
+GRANT CREATE SESSION, CREATE TABLE TO app_owner;
+```
+
+- Không chỉ định `DEFAULT TABLESPACE` thì user dùng default permanent tablespace của database (`ALTER DATABASE DEFAULT TABLESPACE`), thường là USERS.
+- **Quota** là dung lượng tối đa user được dùng trong một tablespace. Không có quota (và không có quyền `UNLIMITED TABLESPACE`) thì không tạo được segment. Thu quota về 0 không xóa dữ liệu cũ nhưng không cho cấp thêm extent.
+- Temporary tablespace không cần quota.
+- `DROP USER app_owner CASCADE;` xóa user và toàn bộ đối tượng; không có `CASCADE` thì chỉ xóa được user không sở hữu đối tượng nào.
+
+### Common user và local user (CDB)
+
+| | Common user | Local user |
+|---|---|---|
+| Tạo ở | CDB$ROOT | Trong một PDB |
+| Tên | Bắt đầu bằng `C##` (theo `COMMON_USER_PREFIX`) | Không được bắt đầu bằng `C##` |
+| Tồn tại | Ở root và mọi PDB (hiện tại và tương lai) | Chỉ trong PDB đó |
+| Cú pháp | `CREATE USER c##dba IDENTIFIED BY ... CONTAINER=ALL;` | `CREATE USER hr IDENTIFIED BY ... CONTAINER=CURRENT;` (mặc định trong PDB) |
+
+Quyền cũng có thể cấp **common** (`GRANT ... CONTAINER=ALL`) hoặc **local**. Common user muốn vào PDB cần quyền `CREATE SESSION` trong PDB đó (cấp common hoặc local).
+
+### Xác thực
+
+- **Mật khẩu (database authentication)**: hash mật khẩu lưu trong dictionary. Từ 11g mật khẩu phân biệt hoa thường.
+- **Hệ điều hành (external)**: `CREATE USER ops$jdoe IDENTIFIED EXTERNALLY;` user OS `jdoe` đăng nhập bằng `sqlplus /`. Tiền tố theo `OS_AUTHENT_PREFIX` (mặc định `OPS$`).
+- **Global**: xác thực qua directory (Oracle Internet Directory, Active Directory qua Centrally Managed Users từ 18c), Kerberos, PKI.
+- **Schema-only account** (`NO AUTHENTICATION`, từ 18c): không đăng nhập được trực tiếp, chỉ để sở hữu đối tượng. Phù hợp với schema ứng dụng; dùng proxy hoặc quyền để thao tác.
+
+```sql title="Schema-only account"
+CREATE USER app_schema NO AUTHENTICATION DEFAULT TABLESPACE app_data QUOTA UNLIMITED ON app_data;
+```
+
+### Quyền quản trị và password file
+
+| Quyền | Dùng để | Kết nối với schema |
+|---|---|---|
+| **SYSDBA** | Toàn quyền: startup, shutdown, tạo database, recovery | SYS |
+| **SYSOPER** | Startup/shutdown, mount/open, backup, ARCHIVELOG, recovery hoàn toàn; không xem dữ liệu user | PUBLIC |
+| **SYSBACKUP** | Backup và recovery (RMAN, SQL*Plus) | SYSBACKUP |
+| **SYSDG** | Quản trị Data Guard | SYSDG |
+| **SYSKM** | Quản lý khóa mã hóa TDE | SYSKM |
+| **SYSRAC** | Quản trị RAC (từ 12.2) | SYSRAC |
+
+User có các quyền này có thể đăng nhập khi database chưa mở, nên việc xác thực phải nằm **ngoài database**:
+
+- **OS authentication**: user OS thuộc nhóm OSDBA (thường `dba`), OSOPER, OSBACKUPDBA… kết nối local bằng `/ as sysdba`.
+- **Password file**: tạo bằng `orapwd`, cho phép đăng nhập quản trị từ xa. Tham số `REMOTE_LOGIN_PASSWORDFILE` = `EXCLUSIVE` (mặc định, một database dùng riêng, cấp thêm được user) | `SHARED` | `NONE`.
+
+```bash title="Tạo password file"
+orapwd file=$ORACLE_HOME/dbs/orapworcl format=12.2 entries=10
+```
+
+```sql title="Cấp quyền quản trị và kiểm tra"
+GRANT SYSBACKUP TO c##backup_admin;
+SELECT username, sysdba, sysoper, sysbackup FROM v$pwfile_users;
+```
+
+### Quyền hệ thống (system privilege)
+
+Cho phép thực hiện một loại thao tác: `CREATE SESSION`, `CREATE TABLE`, `CREATE ANY TABLE`, `DROP ANY TABLE`, `ALTER SYSTEM`, `SELECT ANY TABLE`, `UNLIMITED TABLESPACE`… Quyền có chữ `ANY` áp dụng cho mọi schema, rất mạnh. `SELECT ANY TABLE` **không** cho xem bảng dictionary của SYS; muốn vậy cần `SELECT ANY DICTIONARY`.
+
+`GRANT ... WITH ADMIN OPTION`: người nhận được cấp tiếp quyền đó cho người khác. Khi **thu hồi** quyền từ người đã được cấp với admin option, những người họ đã cấp tiếp **vẫn giữ quyền** (không cascade).
+
+### Quyền đối tượng (object privilege)
+
+Áp dụng cho một đối tượng cụ thể: `SELECT`, `READ`, `INSERT`, `UPDATE` (có thể theo cột), `DELETE`, `ALTER`, `INDEX`, `REFERENCES`, `EXECUTE`, `READ`/`WRITE` trên directory.
+
+`GRANT ... WITH GRANT OPTION`: người nhận được cấp tiếp. Thu hồi quyền đối tượng thì **cascade**: những người được cấp tiếp cũng mất quyền. `WITH GRANT OPTION` không cấp được cho role.
+
+`READ` (từ 12c) giống `SELECT` nhưng **không** cho phép `SELECT ... FOR UPDATE` và `LOCK TABLE`, nên an toàn hơn cho user chỉ đọc.
+
+```sql title="Cấp và thu hồi"
+GRANT SELECT, UPDATE (salary) ON hr.employees TO payroll WITH GRANT OPTION;
+GRANT CREATE VIEW TO dev_lead WITH ADMIN OPTION;
+REVOKE SELECT ON hr.employees FROM payroll;   -- người payroll đã cấp tiếp cũng mất quyền
+```
+
+### Role
+
+**Role** là nhóm quyền đặt tên, cấp cho user hoặc role khác. Quản lý quyền qua role dễ hơn cấp từng quyền.
+
+```sql title="Role"
+CREATE ROLE hr_read;
+GRANT CREATE SESSION TO hr_read;
+GRANT SELECT ON hr.employees TO hr_read;
+GRANT hr_read TO analyst1;
+
+CREATE ROLE hr_admin IDENTIFIED BY "Role#Pwd";   -- cần mật khẩu khi SET ROLE
+ALTER USER analyst1 DEFAULT ROLE ALL EXCEPT hr_admin;
+SET ROLE hr_admin IDENTIFIED BY "Role#Pwd";
+```
+
+- **Default role** được bật tự động khi đăng nhập. Role không phải default phải `SET ROLE`.
+- Quyền nhận qua role **không có hiệu lực** trong stored procedure/view theo definer's rights; muốn tạo view hay procedure dùng bảng của người khác, owner phải được cấp quyền trực tiếp.
+- Role có sẵn: `CONNECT` (từ 12c chỉ có `CREATE SESSION` và `SET CONTAINER`), `RESOURCE` (tạo bảng, sequence, procedure…; từ 12c **không còn** `UNLIMITED TABLESPACE`), `DBA`, `SELECT_CATALOG_ROLE`, `DATAPUMP_EXP_FULL_DATABASE`, `DATAPUMP_IMP_FULL_DATABASE`, `AUDIT_ADMIN`, `AUDIT_VIEWER`.
+- **PUBLIC** là role đặc biệt mà mọi user đều có; cấp gì cho PUBLIC là cấp cho tất cả.
+- Cấp quyền `UNLIMITED TABLESPACE` cho role là không được (lỗi); quyền này chỉ cấp trực tiếp cho user.
+
+### Profile
+
+**Profile** là tập giới hạn gán cho user. Mỗi user có đúng một profile (mặc định là `DEFAULT`).
+
+| Nhóm | Tham số | Ý nghĩa |
+|---|---|---|
+| Mật khẩu | `FAILED_LOGIN_ATTEMPTS` | Số lần sai trước khi khóa (DEFAULT: 10) |
+| | `PASSWORD_LOCK_TIME` | Số ngày khóa sau khi sai quá số lần |
+| | `PASSWORD_LIFE_TIME` | Số ngày mật khẩu còn hiệu lực (DEFAULT: 180) |
+| | `PASSWORD_GRACE_TIME` | Số ngày ân hạn sau khi hết hạn, vẫn đăng nhập được nhưng bị nhắc đổi |
+| | `PASSWORD_REUSE_TIME`, `PASSWORD_REUSE_MAX` | Điều kiện dùng lại mật khẩu cũ (hai tham số phối hợp) |
+| | `PASSWORD_VERIFY_FUNCTION` | Hàm PL/SQL kiểm tra độ phức tạp |
+| | `INACTIVE_ACCOUNT_TIME` | Khóa tài khoản không đăng nhập quá N ngày (từ 12.2) |
+| Tài nguyên | `SESSIONS_PER_USER`, `CPU_PER_SESSION`, `CPU_PER_CALL`, `CONNECT_TIME`, `IDLE_TIME`, `LOGICAL_READS_PER_SESSION`, `LOGICAL_READS_PER_CALL`, `PRIVATE_SGA`, `COMPOSITE_LIMIT` | Giới hạn tài nguyên |
+
+```sql title="Profile"
+CREATE PROFILE app_profile LIMIT
+  FAILED_LOGIN_ATTEMPTS 5
+  PASSWORD_LOCK_TIME 1/24          -- 1 giờ
+  PASSWORD_LIFE_TIME 90
+  PASSWORD_GRACE_TIME 7
+  PASSWORD_VERIFY_FUNCTION ora12c_verify_function
+  SESSIONS_PER_USER 3
+  IDLE_TIME 30;                    -- phút
+
+ALTER USER app_owner PROFILE app_profile;
+```
+
+Giới hạn **tài nguyên** chỉ được áp dụng khi tham số `RESOURCE_LIMIT = TRUE` (mặc định TRUE từ 12c). Giới hạn **mật khẩu** luôn được áp dụng, không phụ thuộc tham số này. Script `utlpwdmg.sql` tạo các hàm mẫu `ORA12C_VERIFY_FUNCTION`, `ORA12C_STRONG_VERIFY_FUNCTION`.
+
+<Aside type="tip" title="Least privilege">
+Chỉ cấp đúng quyền cần. Tránh cấp quyền `ANY`, role `DBA`, cấp cho PUBLIC. Dùng schema-only account cho schema ứng dụng. Có thể dùng **Privilege Analysis** (`DBMS_PRIVILEGE_CAPTURE`) để ghi nhận quyền thực sự được dùng rồi thu hồi quyền thừa.
+</Aside>
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Danh sách user, trạng thái, profile | `DBA_USERS` (`ACCOUNT_STATUS`, `PROFILE`, `AUTHENTICATION_TYPE`, `COMMON`) |
+| Quota | `DBA_TS_QUOTAS` (`MAX_BYTES = -1` là không giới hạn) |
+| Quyền hệ thống đã cấp | `DBA_SYS_PRIVS` |
+| Quyền đối tượng | `DBA_TAB_PRIVS`, `DBA_COL_PRIVS` |
+| Role đã cấp | `DBA_ROLE_PRIVS`, `ROLE_SYS_PRIVS`, `ROLE_TAB_PRIVS` |
+| Quyền/role đang có hiệu lực trong session | `SESSION_PRIVS`, `SESSION_ROLES` |
+| Profile | `DBA_PROFILES` |
+| User trong password file | `V$PWFILE_USERS` |
+| Mở khóa | `ALTER USER hr ACCOUNT UNLOCK;` |
+
+```sql title="Kiểm tra trạng thái tài khoản"
+SQL> SELECT username, account_status, profile, authentication_type
+  2  FROM dba_users WHERE username IN ('HR','APP_SCHEMA');
+
+USERNAME    ACCOUNT_STATUS   PROFILE  AUTHENTICATION_TYPE
+----------- ---------------- -------- -------------------
+HR          LOCKED(TIMED)    DEFAULT  PASSWORD
+APP_SCHEMA  OPEN             DEFAULT  NONE
+```
+
+## Điểm hay ra thi
+
+- Revoke quyền hệ thống (cấp với ADMIN OPTION) **không cascade**; revoke quyền đối tượng (cấp với GRANT OPTION) **có cascade**.
+- `RESOURCE_LIMIT` chỉ điều khiển giới hạn tài nguyên; giới hạn mật khẩu luôn có hiệu lực.
+- Từ 12c, role `RESOURCE` không còn `UNLIMITED TABLESPACE`; user được cấp RESOURCE vẫn cần quota.
+- Quyền qua role không dùng được trong definer's rights PL/SQL và khi tạo view trên bảng của schema khác.
+- SYSDBA đăng nhập vào schema SYS; SYSOPER vào schema PUBLIC và không đọc được dữ liệu ứng dụng.
+- `REMOTE_LOGIN_PASSWORDFILE = NONE` thì không đăng nhập quản trị từ xa được.
+- Common user phải có tiền tố `C##` và tạo ở root; local user không được có tiền tố này.
+- `SELECT ANY TABLE` không bao gồm bảng dictionary của SYS.
+- `READ` khác `SELECT` ở chỗ không cho khóa hàng (`FOR UPDATE`) hoặc `LOCK TABLE`.
+
+## Khác biệt 12c → 19c
+
+- 12c: thêm SYSBACKUP, SYSDG, SYSKM; quyền `READ`; role `CONNECT`, `RESOURCE` bị thu hẹp. 12.2: SYSRAC, `INACTIVE_ACCOUNT_TIME`, password file format 12.2.
+- 18c: schema-only account (`NO AUTHENTICATION`), Centrally Managed Users với Active Directory.
+- 19c: phần lớn tài khoản do Oracle cung cấp (trừ SYS, SYSTEM và một vài tài khoản) được tạo dạng schema-only. Privilege Analysis có sẵn trong Enterprise Edition không cần mua thêm option (cần kiểm tra điều khoản license hiện hành).
+
+## Tự kiểm tra
+
+1. A cấp `CREATE TABLE` cho B với ADMIN OPTION, B cấp cho C. Sau đó A revoke quyền của B. C còn quyền không?
+2. Tương tự câu 1 nhưng với `SELECT ON hr.jobs ... WITH GRANT OPTION`. C còn quyền không?
+3. User có role RESOURCE, không có quota trên USERS. Lệnh `CREATE TABLE t (id NUMBER)` trong 19c có thành công không? Còn `INSERT` vào t?
+4. Profile đặt `IDLE_TIME 15` nhưng session nhàn rỗi 1 giờ vẫn không bị ngắt. Nguyên nhân có thể là gì?
+5. Vì sao `CREATE VIEW v AS SELECT * FROM hr.employees` thất bại dù user nhận `SELECT ON hr.employees` qua role?
+
+<details>
+<summary>Đáp án</summary>
+
+1. Còn. Revoke quyền hệ thống không cascade.
+2. Không. Revoke quyền đối tượng cascade tới những người được cấp tiếp.
+3. `CREATE TABLE` thành công vì deferred segment creation (chưa cấp segment). `INSERT` đầu tiên cần tạo segment nên lỗi ORA-01950 (không có quyền trên tablespace).
+4. `RESOURCE_LIMIT` đang là FALSE, hoặc user không được gán profile đó (vẫn dùng DEFAULT).
+5. Quyền qua role không được dùng khi tạo view thuộc schema của bạn; cần cấp `SELECT` trực tiếp cho user.
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-06-security/](/labs/lab-06-security/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=security](/luyen-thi/?exam=1z0-082&topic=security)
+- Security Guide 19c: [docs.oracle.com/en/database/oracle/oracle-database/19/dbseg/](https://docs.oracle.com/en/database/oracle/oracle-database/19/dbseg/)
+- Administrator's Guide 19c, "Database Administrator Authentication": [docs.oracle.com/en/database/oracle/oracle-database/19/admin/](https://docs.oracle.com/en/database/oracle/oracle-database/19/admin/)

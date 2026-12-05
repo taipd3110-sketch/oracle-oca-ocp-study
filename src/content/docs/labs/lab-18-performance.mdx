@@ -1,0 +1,338 @@
+---
+title: "Lab 18 · Quản lý hiệu năng: execution plan, top activity, bộ nhớ, service"
+description: Tìm nguyên nhân câu SQL chậm do index UNUSABLE, xác định session tốn tài nguyên bằng ASH, quan sát ASMM/AMM và giám sát workload theo service. Khoảng 90 phút.
+sidebar:
+  order: 18
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~90 phút · **Bài học:** [/lessons/ocp/07-performance-awr/](/lessons/ocp/07-performance-awr/) · **Chủ đề thi:** 1Z0-082/083 – Managing Performance, Memory, Services
+
+## Mục tiêu
+
+- Đọc execution plan bằng `DBMS_XPLAN.DISPLAY_CURSOR`, nhận ra full scan do index `UNUSABLE` và sửa bằng rebuild.
+- Tìm session/SQL tốn tài nguyên nhất bằng `V$SESSION`, `V$ACTIVE_SESSION_HISTORY`, `V$SQLSTATS`; kill session gây tải.
+- Quan sát các thành phần bộ nhớ động (ASMM/AMM) và advisor kích thước.
+- Tạo service riêng cho ứng dụng và đo thống kê theo service.
+
+## Chuẩn bị
+
+- DBA1, HR trong ORCLPDB1. ASH thuộc Diagnostics Pack.
+- Activity Guide dùng Cloud Control (Search Sessions, Reorganize Objects, Top Activity, Top Consumers) và schema SH cho tải. Lab này dùng view tương ứng và một bảng tải tự tạo.
+- Practice 18-2 của guide chuyển database sang AMM (`MEMORY_TARGET`) rồi chạy truy vấn song song để thấy bộ nhớ dịch chuyển. Trên Linux có HugePages, AMM không dùng được; lab coi phần đổi sang AMM là **tùy chọn**.
+
+## Các bước
+
+### Phần A – Câu SQL chậm do index UNUSABLE (Practice 18-1)
+
+<Steps>
+
+1. **"Bảo trì" bảng HR.EMPLOYEES**
+
+   Nội dung `lab_18_01_01.sql`:
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> ALTER TABLE hr.employees MOVE;
+   Table altered.
+   ```
+
+   `MOVE` đổi ROWID của mọi dòng; không có `UPDATE INDEXES` hay `ONLINE` thì index trở thành UNUSABLE.
+
+2. **Người dùng than câu truy vấn chậm**
+
+   Nội dung `lab_18_01_02.sql`:
+
+   ```sql
+   SQL> CONNECT hr/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT * FROM employees WHERE employee_id = 200;
+   SQL> SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(format => 'BASIC +ROWS'));
+   ```
+
+   ```text
+   -----------------------------------------------
+   | Id  | Operation         | Name      | Rows  |
+   -----------------------------------------------
+   |   0 | SELECT STATEMENT  |           |       |
+   |   1 |  TABLE ACCESS FULL| EMPLOYEES |     1 |
+   -----------------------------------------------
+   ```
+
+   Kiểm tra: điều kiện bằng trên khóa chính mà lại `TABLE ACCESS FULL` – bất thường. (Guide tìm session HR trong Cloud Control → Previous SQL → tab Plan.)
+
+3. **Tìm plan từ phía DBA**
+
+   ```sql
+   SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT sid, prev_sql_id FROM v$session WHERE username = 'HR';
+   SQL> SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR('&prev_sql_id', NULL, 'TYPICAL'));
+   ```
+
+4. **Liệt kê index không hợp lệ**
+
+   ```sql
+   SQL> COL index_name FORMAT a20
+   SQL> SELECT index_name, table_name, status FROM dba_indexes
+         WHERE owner = 'HR' AND status <> 'VALID';
+   ```
+
+   ```text
+   INDEX_NAME           TABLE_NAME  STATUS
+   -------------------- ----------- --------
+   EMP_EMAIL_UK         EMPLOYEES   UNUSABLE
+   EMP_EMP_ID_PK        EMPLOYEES   UNUSABLE
+   EMP_DEPARTMENT_IX    EMPLOYEES   UNUSABLE
+   EMP_JOB_IX           EMPLOYEES   UNUSABLE
+   EMP_MANAGER_IX       EMPLOYEES   UNUSABLE
+   EMP_NAME_IX          EMPLOYEES   UNUSABLE
+   ```
+
+5. **Rebuild các index (thay cho Reorganize Objects của Cloud Control)**
+
+   ```sql
+   SQL> BEGIN
+          FOR i IN (SELECT owner, index_name FROM dba_indexes WHERE owner = 'HR' AND status = 'UNUSABLE') LOOP
+            EXECUTE IMMEDIATE 'ALTER INDEX ' || i.owner || '.' || i.index_name || ' REBUILD ONLINE';
+          END LOOP;
+        END;
+        /
+   SQL> SELECT COUNT(*) FROM dba_indexes WHERE owner = 'HR' AND status <> 'VALID';   -- 0
+   ```
+
+6. **Chạy lại truy vấn (lab_18_01_07.sql) và so sánh plan**
+
+   ```sql
+   SQL> CONNECT hr/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT * FROM employees WHERE employee_id = 200;
+   SQL> SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(format => 'BASIC'));
+   ```
+
+   ```text
+   | Id  | Operation                   | Name          |
+   |   0 | SELECT STATEMENT            |               |
+   |   1 |  TABLE ACCESS BY INDEX ROWID| EMPLOYEES     |
+   |   2 |   INDEX UNIQUE SCAN         | EMP_EMP_ID_PK |
+   ```
+
+   Kiểm tra: plan chuyển sang `INDEX UNIQUE SCAN`. Lần sau hãy dùng `ALTER TABLE ... MOVE ONLINE` (12.2+) để index giữ nguyên trạng thái.
+
+</Steps>
+
+### Phần B – Tìm và dừng session gây tải
+
+<Steps>
+
+1. **Chuẩn bị bảng tải**
+
+   ```sql
+   SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE TABLE sales_src AS SELECT o.* FROM dba_objects o, (SELECT level FROM dual CONNECT BY level <= 5);
+   ```
+
+2. **Chạy tải ở terminal riêng (thay cho lab_18_01_09.sql dùng SH.SALES)**
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> SET SERVEROUTPUT ON
+   SQL> EXEC DBMS_OUTPUT.PUT_LINE('SID is ' || SYS_CONTEXT('USERENV','SID'));
+   SID is 60
+   SQL> BEGIN
+          EXECUTE IMMEDIATE 'CREATE TABLE sales_copy AS SELECT * FROM sales_src';
+          FOR i IN 1..25 LOOP
+            DELETE FROM sales_copy;
+            COMMIT;
+            INSERT INTO sales_copy SELECT * FROM sales_src;
+            COMMIT;
+          END LOOP;
+        END;
+        /
+   ```
+
+   Ghi lại SID. Tải này sinh nhiều redo và I/O.
+
+3. **Session nào đang hoạt động, chờ gì?**
+
+   ```sql
+   SQL> SELECT sid, username, sql_id, event, wait_class, state
+          FROM v$session WHERE status = 'ACTIVE' AND type = 'USER';
+   SQL> SELECT NVL(wait_class,'CPU') wait_class, COUNT(*) samples
+          FROM v$active_session_history
+         WHERE sample_time > SYSDATE - 5/1440
+         GROUP BY wait_class ORDER BY 2 DESC;
+   ```
+
+   Kiểm tra: tương đương biểu đồ Average Active Sessions của guide – thường thấy CPU, `Configuration` (`log file switch`, `free buffer waits`), `User I/O`, `Commit`.
+
+4. **Top SQL và process ghi nhiều nhất**
+
+   ```sql
+   SQL> SELECT * FROM (
+          SELECT sql_id, ROUND(elapsed_time/1e6) ela_s, executions, SUBSTR(sql_text,1,50) txt
+            FROM v$sqlstats ORDER BY elapsed_time DESC)
+        WHERE ROWNUM <= 5;
+   SQL> CONNECT / AS SYSDBA
+   SQL> SELECT function_name, ROUND(small_write_megabytes + large_write_megabytes) write_mb
+          FROM v$iostat_function ORDER BY 2 DESC FETCH FIRST 5 ROWS ONLY;
+   ```
+
+   Kiểm tra: câu `DELETE FROM SALES_COPY` / `INSERT INTO SALES_COPY` đứng đầu; LGWR và DBWR ghi nhiều nhất (guide hỏi "process nào ghi nhiều nhất" – đáp án LGWR).
+
+5. **Kill session gây tải**
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> SELECT sid, serial# FROM v$session WHERE sid = &sid_ghi_lai;
+   SQL> ALTER SYSTEM KILL SESSION '&sid,&serial' IMMEDIATE;
+   ```
+
+   Kiểm tra: terminal tải nhận ORA-00028/ORA-03113; số mẫu ASH giảm trong vài phút sau.
+
+</Steps>
+
+### Phần C – Bộ nhớ (Practice 18-2)
+
+<Steps>
+
+1. **Chế độ quản lý bộ nhớ hiện tại**
+
+   ```sql
+   SQL> CONNECT / AS SYSDBA
+   SQL> SHOW PARAMETER memory_target
+   SQL> SHOW PARAMETER sga_target
+   SQL> SHOW PARAMETER pga_aggregate_target
+   SQL> SELECT component, ROUND(current_size/1048576) cur_mb, ROUND(user_specified_size/1048576) user_mb
+          FROM v$memory_dynamic_components WHERE current_size > 0;
+   ```
+
+   Kiểm tra: `memory_target=0`, `sga_target` khác 0 → ASMM. Đây là truy vấn của `amm_components.sql`.
+
+2. **Lịch sử resize và advisor**
+
+   ```sql
+   SQL> SELECT component, oper_type, oper_mode, ROUND(final_size/1048576) final_mb, status,
+               TO_CHAR(start_time,'DD/MM HH24:MI') t
+          FROM v$memory_resize_ops ORDER BY start_time DESC FETCH FIRST 10 ROWS ONLY;
+   SQL> SELECT sga_size, sga_size_factor, estd_db_time_factor FROM v$sga_target_advice;
+   SQL> SELECT ROUND(pga_target_for_estimate/1048576) pga_mb, estd_pga_cache_hit_percentage, estd_overalloc_count
+          FROM v$pga_target_advice;
+   ```
+
+   Kiểm tra: dòng có `SGA_SIZE_FACTOR` = 1 là kích thước hiện tại; nếu tăng SGA mà `ESTD_DB_TIME_FACTOR` giảm đáng kể thì SGA đang thiếu.
+
+3. **Tạo áp lực PGA và quan sát**
+
+   Phần PL/SQL của `amm_setup2.sql` + `amm_query3.sql`:
+
+   ```sql
+   SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE OR REPLACE PROCEDURE testpga(psize NUMBER) AS
+          TYPE tab_t IS TABLE OF CHAR(2048) INDEX BY BINARY_INTEGER;
+          a tab_t;
+        BEGIN
+          FOR i IN 1..psize LOOP a(i) := TO_CHAR(i); END LOOP;
+        END;
+        /
+   SQL> EXEC testpga(200000)
+   SQL> SELECT ROUND(value/1048576) mb FROM v$pgastat WHERE name = 'maximum PGA allocated';
+   ```
+
+   Kiểm tra: "maximum PGA allocated" tăng thêm vài trăm MB. Nếu đặt `PGA_AGGREGATE_LIMIT` quá thấp, session sẽ bị ORA-04036.
+
+4. **(Tùy chọn) Chuyển sang AMM**
+
+   <Aside type="caution">
+   Cần `/dev/shm` lớn hơn `MEMORY_TARGET` (nếu không: ORA-00845) và không dùng HugePages. Sao lưu spfile trước. Chỉ làm trên máy lab.
+   </Aside>
+
+   ```sql
+   SQL> CONNECT / AS SYSDBA
+   SQL> CREATE PFILE = '/tmp/initORCLCDB_lab18.ora' FROM SPFILE;
+   SQL> ALTER SYSTEM SET memory_max_target = 3G SCOPE = SPFILE;
+   SQL> ALTER SYSTEM SET memory_target = 3G SCOPE = SPFILE;
+   SQL> ALTER SYSTEM SET sga_target = 0 SCOPE = SPFILE;
+   SQL> ALTER SYSTEM SET pga_aggregate_target = 0 SCOPE = SPFILE;
+   SQL> SHUTDOWN IMMEDIATE
+   SQL> STARTUP
+   SQL> SELECT component, ROUND(current_size/1048576) mb FROM v$memory_dynamic_components WHERE current_size > 0;
+   ```
+
+   Chọn 3G phù hợp RAM máy bạn. Kiểm tra: xuất hiện thành phần `SGA Target` và `PGA Target` do Oracle tự chia. Quay lại ASMM: `SHUTDOWN IMMEDIATE`, `STARTUP PFILE='/tmp/initORCLCDB_lab18.ora'`, `CREATE SPFILE FROM PFILE='/tmp/initORCLCDB_lab18.ora'`, restart (tương đương `amm_cleanup.sh`).
+
+</Steps>
+
+### Phần D – Giám sát theo service (Practice 18-3)
+
+<Steps>
+
+1. **Tạo và khởi động service SERV1 trong ORCLPDB1**
+
+   ```sql
+   SQL> CONNECT / AS SYSDBA
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> EXEC DBMS_SERVICE.CREATE_SERVICE(service_name => 'serv1', network_name => 'serv1');
+   SQL> EXEC DBMS_SERVICE.START_SERVICE('serv1');
+   SQL> SELECT name, network_name FROM dba_services;
+   SQL> host lsnrctl services | grep -i serv1
+   ```
+
+   Kiểm tra: listener có `Service "serv1" has 1 instance(s)`. Guide dùng domain `SERV1.example.com` và file `sv1_names.ora`; EZConnect bỏ qua bước sửa tnsnames.
+
+2. **Tạo workload qua service**
+
+   ```sql
+   SQL> CREATE USER sv_user IDENTIFIED BY oracle_4U DEFAULT TABLESPACE users TEMPORARY TABLESPACE temp;
+   SQL> GRANT connect, select_catalog_role TO sv_user;
+   SQL> GRANT SELECT ANY DICTIONARY TO sv_user;
+   ```
+
+   ```sql
+   $ sqlplus sv_user/oracle_4U@localhost:1521/serv1
+   SQL> SELECT SYS_CONTEXT('USERENV','SERVICE_NAME') FROM dual;
+   SQL> DECLARE t NUMBER;
+        BEGIN
+          FOR i IN 1..2000 LOOP SELECT COUNT(*) INTO t FROM dba_objects; END LOOP;
+        END;
+        /
+   ```
+
+   Đây là nội dung `sv1_load2.sql`.
+
+3. **Thống kê theo service (thay cho Top Consumers của Cloud Control)**
+
+   ```sql
+   SQL> CONNECT / AS SYSDBA
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> SELECT service_name, stat_name, value FROM v$service_stats
+         WHERE service_name = 'serv1' AND stat_name IN ('DB time','DB CPU','user calls','session logical reads');
+   SQL> SELECT service_name, COUNT(*) FROM v$session WHERE username IS NOT NULL GROUP BY service_name;
+   ```
+
+   Kiểm tra: `DB time` của serv1 tăng trong khi workload chạy. Có thể bật thống kê chi tiết theo module/action bằng `DBMS_MONITOR.SERV_MOD_ACT_STAT_ENABLE`.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+- Không còn index UNUSABLE trong HR; plan dùng `INDEX UNIQUE SCAN`.
+- `V$SERVICE_STATS` có số liệu cho serv1.
+- Database quay về chế độ bộ nhớ ban đầu (nếu đã làm Phần C bước 4).
+
+## Dọn dẹp
+
+```sql
+SQL> CONNECT / AS SYSDBA
+SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+SQL> EXEC DBMS_SERVICE.STOP_SERVICE('serv1');
+SQL> EXEC DBMS_SERVICE.DELETE_SERVICE('serv1');
+SQL> DROP USER sv_user CASCADE;
+SQL> DROP TABLE dba1.sales_copy PURGE;
+SQL> DROP TABLE dba1.sales_src PURGE;
+SQL> DROP PROCEDURE dba1.testpga;
+SQL> host rm -f /tmp/initORCLCDB_lab18.ora
+```
+
+## Câu hỏi suy ngẫm
+
+- `ALTER TABLE ... MOVE` và `ALTER TABLE ... MOVE ONLINE` khác nhau thế nào về index và khóa?
+- Vì sao Oracle khuyến nghị ASMM + HugePages thay vì AMM cho SGA lớn trên Linux?
+- Lợi ích của việc tách ứng dụng ra nhiều service (Resource Manager, giám sát, RAC failover)?

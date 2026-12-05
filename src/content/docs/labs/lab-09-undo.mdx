@@ -1,0 +1,183 @@
+---
+title: "Lab 09 · Undo: retention, sizing, read consistency, temporary undo"
+description: Phân tích hoạt động undo qua V$UNDOSTAT, cấu hình retention 48 giờ, tính kích thước undo tablespace, quan sát read consistency và temporary undo. Khoảng 50 phút.
+sidebar:
+  order: 9
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~50 phút · **Bài học:** [/lessons/oca/08-undo/](/lessons/oca/08-undo/) · **Chủ đề thi:** 1Z0-082 – Managing Undo
+
+## Mục tiêu
+
+- Đọc `V$UNDOSTAT` để biết truy vấn dài nhất, số lỗi ORA-01555 và lỗi hết chỗ undo.
+- Đặt `UNDO_RETENTION` = 172800 giây (48 giờ) cho flashback.
+- Ước lượng kích thước undo tablespace cần thiết và cấu hình cho phù hợp.
+- Thấy read consistency hoạt động giữa hai session.
+- Biết `RETENTION GUARANTEE` và `TEMP_UNDO_ENABLED`.
+
+## Chuẩn bị
+
+- DBA1 và HR trong ORCLPDB1.
+- Activity Guide dùng trang **Automatic Undo Management** của Cloud Control (Undo Advisor, System Activity). Lab này dùng các view nền tảng mà trang đó đọc.
+- 19c mặc định **local undo** (`LOCAL_UNDO_ENABLED = TRUE`): mỗi PDB có undo tablespace riêng. Guide 12.1 chỉ có một undo tablespace dùng chung (`UNDOTBS1` của `orcl`).
+
+```bash
+$ sqlplus / as sysdba
+SQL> SELECT property_value FROM database_properties WHERE property_name = 'LOCAL_UNDO_ENABLED';
+SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+```
+
+## Các bước
+
+<Steps>
+
+1. **Cấu hình undo hiện tại của PDB**
+
+   ```sql
+   SQL> SHOW PARAMETER undo
+   SQL> SELECT tablespace_name, retention, status FROM dba_tablespaces WHERE contents = 'UNDO';
+   SQL> SELECT file_name, ROUND(bytes/1024/1024) mb, autoextensible, ROUND(maxbytes/1024/1024) max_mb
+          FROM dba_data_files WHERE tablespace_name LIKE 'UNDO%';
+   ```
+
+   Kết quả mong đợi: `undo_management AUTO`, `undo_retention 900`, `undo_tablespace UNDOTBS1`, cột `RETENTION` = `NOGUARANTEE`.
+
+2. **Phân tích hoạt động (tab System Activity của guide)**
+
+   ```sql
+   SQL> ALTER SESSION SET nls_date_format = 'DD-MON HH24:MI';
+   SQL> SELECT begin_time, end_time, undoblks, txncount, maxquerylen,
+               tuned_undoretention, ssolderrcnt, nospaceerrcnt
+          FROM v$undostat WHERE ROWNUM <= 10;
+   SQL> SELECT MAX(maxquerylen) longest_query_s, SUM(ssolderrcnt) ora1555, SUM(nospaceerrcnt) no_space
+          FROM v$undostat;
+   ```
+
+   Kiểm tra: mỗi dòng là một khoảng 10 phút. `SSOLDERRCNT` và `NOSPACEERRCNT` nên bằng 0. `TUNED_UNDORETENTION` thường lớn hơn 900 vì Oracle tự tăng khi có chỗ (undo tablespace autoextend).
+
+3. **Đặt UNDO_RETENTION = 48 giờ**
+
+   ```sql
+   SQL> SELECT ispdb_modifiable FROM v$parameter WHERE name = 'undo_retention';   -- TRUE
+   SQL> ALTER SYSTEM SET undo_retention = 172800 SCOPE = BOTH;
+   SQL> SHOW PARAMETER undo_retention
+   ```
+
+   Kiểm tra: giá trị 172800. Đây chính là lệnh guide sinh ra khi bấm **Edit Undo Retention**.
+
+4. **Ước lượng kích thước undo tablespace**
+
+   Công thức: kích thước = `UNDO_RETENTION` × số undo block sinh ra mỗi giây (lúc cao điểm) × `DB_BLOCK_SIZE`.
+
+   ```sql
+   SQL> SELECT ROUND(
+                 172800
+               * MAX(undoblks / ((end_time - begin_time) * 86400))
+               * (SELECT value FROM v$parameter WHERE name = 'db_block_size')
+               / 1024 / 1024) AS required_mb
+          FROM v$undostat;
+   ```
+
+   Kiểm tra: trên máy lab ít tải con số có thể vài trăm MB; guide ra 2316 MB. Package nội bộ `DBMS_UNDO_ADV` (đứng sau Undo Advisor) cũng cho số tương tự: `SELECT DBMS_UNDO_ADV.REQUIRED_UNDO_SIZE(172800) FROM dual;`.
+
+5. **Cho undo tablespace đủ chỗ**
+
+   Thay vì resize cố định như guide (`ALTER DATABASE DATAFILE ... RESIZE 2316M`), trên máy lab chỉ cần đảm bảo autoextend có trần hợp lý:
+
+   ```sql
+   SQL> SELECT file_name FROM dba_data_files WHERE tablespace_name = 'UNDOTBS1';
+   SQL> ALTER DATABASE DATAFILE '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/undotbs01.dbf'
+          AUTOEXTEND ON NEXT 64M MAXSIZE 4G;
+   ```
+
+   Kiểm tra: `dba_data_files.maxbytes` = 4 GB. Với undo autoextend, retention là **mục tiêu**; với undo cố định, Oracle tự điều chỉnh retention theo dung lượng có sẵn.
+
+6. **Read consistency giữa hai session**
+
+   Terminal A:
+
+   ```sql
+   $ sqlplus hr/oracle_4U@localhost:1521/orclpdb1     -- mật khẩu HR theo môi trường của bạn
+   SQL> UPDATE employees SET salary = salary + 1000 WHERE employee_id = 100;
+   SQL> SELECT salary FROM employees WHERE employee_id = 100;     -- thấy giá trị mới
+   ```
+
+   Terminal B (chưa commit ở A):
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT salary FROM hr.employees WHERE employee_id = 100;  -- vẫn giá trị cũ
+   ```
+
+   Xem transaction đang dùng undo (Terminal B):
+
+   ```sql
+   SQL> SELECT s.username, t.used_ublk, t.used_urec, t.start_time
+          FROM v$transaction t JOIN v$session s ON s.taddr = t.addr;
+   ```
+
+   Kiểm tra: B đọc ảnh cũ dựng lại từ undo. Quay về A chạy `ROLLBACK;`.
+
+7. **(Tùy chọn) RETENTION GUARANTEE**
+
+   ```sql
+   SQL> ALTER TABLESPACE undotbs1 RETENTION GUARANTEE;
+   SQL> SELECT tablespace_name, retention FROM dba_tablespaces WHERE contents = 'UNDO';
+   SQL> ALTER TABLESPACE undotbs1 RETENTION NOGUARANTEE;
+   ```
+
+   Kiểm tra: cột `RETENTION` đổi `GUARANTEE` rồi về `NOGUARANTEE`. Guarantee có thể làm DML lỗi vì không được ghi đè undo chưa hết hạn – chỉ bật khi thật sự cần.
+
+8. **Temporary undo**
+
+   ```sql
+   SQL> ALTER SESSION SET temp_undo_enabled = TRUE;
+   SQL> CREATE GLOBAL TEMPORARY TABLE gtt_demo (id NUMBER) ON COMMIT PRESERVE ROWS;
+   SQL> INSERT INTO gtt_demo SELECT level FROM dual CONNECT BY level <= 10000;
+   SQL> SELECT begin_time, txncnt, undoblkcnt FROM v$tempundostat WHERE ROWNUM <= 3;
+   SQL> COMMIT;
+   ```
+
+   Kiểm tra: undo của global temporary table nằm trong TEMP (thấy ở `V$TEMPUNDOSTAT`), không sinh redo cho undo – giảm redo và cho phép DML trên GTT ở standby Active Data Guard.
+
+9. **Chuyển sang undo tablespace mới (đọc hiểu, làm nếu muốn)**
+
+   ```sql
+   SQL> CREATE UNDO TABLESPACE undotbs2
+          DATAFILE '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/undotbs02.dbf' SIZE 100M AUTOEXTEND ON;
+   SQL> ALTER SYSTEM SET undo_tablespace = undotbs2 SCOPE = BOTH;
+   SQL> SELECT segment_name, tablespace_name, status FROM dba_rollback_segs WHERE status = 'ONLINE';
+   ```
+
+   Kiểm tra: các undo segment `ONLINE` đã thuộc UNDOTBS2. UNDOTBS1 chuyển sang `PENDING OFFLINE` nếu còn transaction cũ.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SHOW PARAMETER undo
+SQL> SELECT MAX(tuned_undoretention) FROM v$undostat;
+```
+
+`undo_retention` = 172800 và undo tablespace có autoextend với trần đủ lớn.
+
+**Câu hỏi của guide:** những thao tác flashback nào bị ảnh hưởng bởi retention? – Flashback Query, Flashback Version Query, Flashback Transaction Query, Flashback Table. Undo có tồn tại sau khi shutdown không? – Có, undo nằm trong data file, được bảo vệ bởi redo.
+
+## Dọn dẹp
+
+```sql
+SQL> DROP TABLE gtt_demo PURGE;
+-- Nếu đã làm bước 9:
+SQL> ALTER SYSTEM SET undo_tablespace = undotbs1 SCOPE = BOTH;
+SQL> DROP TABLESPACE undotbs2 INCLUDING CONTENTS AND DATAFILES;   -- đợi UNDOTBS2 hết transaction
+```
+
+Giữ `undo_retention = 172800` nếu bạn sẽ làm Lab 15 phần Flashback; nếu không, trả về mặc định: `ALTER SYSTEM SET undo_retention = 900 SCOPE=BOTH;`.
+
+## Câu hỏi suy ngẫm
+
+- Ba trạng thái của undo extent (active, unexpired, expired) – loại nào Oracle được phép ghi đè khi thiếu chỗ?
+- ORA-01555 xảy ra trong tình huống nào? Tăng retention có luôn giải quyết được không?
+- Shared undo và local undo khác nhau ra sao khi bạn muốn flashback một PDB?

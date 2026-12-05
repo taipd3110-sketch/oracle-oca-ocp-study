@@ -1,0 +1,129 @@
+---
+title: Oracle Restart
+description: Oracle Restart 19c (Grid Infrastructure cho standalone server) tự khởi động lại database, listener và ASM; cài đặt, đăng ký resource và vận hành bằng srvctl.
+sidebar:
+  order: 4
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+## Định nghĩa và khi nào dùng
+
+**Oracle Restart** là Grid Infrastructure cài cho **một máy chủ đơn**. Nó giám sát và tự khởi động lại các thành phần Oracle (database instance, listener, ASM instance, diskgroup, service, ONS) khi process chết hoặc sau khi máy reboot, theo đúng thứ tự phụ thuộc (ASM → diskgroup → database → service).
+
+Dùng khi:
+- Muốn dùng ASM trên single instance (ASM bắt buộc phải có Grid).
+- Muốn tự khởi động lại mà không tự viết script `dbstart`.
+- Chuẩn bị cho standby Data Guard dùng ASM, hoặc muốn quản lý service `-role PRIMARY` tự động.
+
+Oracle Restart **không** cung cấp failover sang máy khác: máy hỏng thì DB dừng. Muốn chịu lỗi máy chủ cần [RAC](/architectures/rac/) hoặc [Data Guard](/architectures/data-guard/).
+
+## Thành phần
+
+| Thành phần | Vai trò |
+| --- | --- |
+| OHASD (`ohasd.bin`) | Daemon gốc, khởi động qua systemd (`oracle-ohasd.service`) |
+| `oraagent`, `orarootagent` | Agent giám sát resource chạy bằng user grid/oracle và root |
+| `cssd` | Cần cho ASM (bản standalone, không có voting disk cluster) |
+| OLR | Oracle Local Registry: lưu cấu hình resource |
+| ASM instance `+ASM` | Quản lý diskgroup |
+| Resource `ora.*` | `ora.ORCL.db`, `ora.LISTENER.lsnr`, `ora.asm`, `ora.DATA.dg`, `ora.ons`... |
+
+## Sơ đồ
+
+```text
+   systemd --> OHASD
+                 |-- oraagent (grid)  --> ora.asm (+ASM), ora.DATA.dg, ora.LISTENER.lsnr
+                 |-- oraagent (oracle)--> ora.orcl.db, ora.orcl.app_svc.svc
+                 |-- orarootagent     --> ora.cssd (standalone)
+                 |
+   Grid home  /u01/app/19.0.0/grid      (user grid)   -- listener chạy từ đây
+   DB home    /u01/app/oracle/product/19.0.0/dbhome_1  (user oracle)
+                 |
+           Diskgroup +DATA, +FRA (ASM)
+```
+
+## Yêu cầu phần cứng và OS
+
+- Như [ASM và Grid Infrastructure](/architectures/asm-grid-infrastructure/): RAM tối thiểu 8 GB cho Grid (lab có thể chạy 4 GB nhưng chậm), Grid home khoảng 12 GB.
+- Disk riêng cho ASM (ít nhất một disk cho DATA, một cho FRA).
+- Phiên bản Grid phải **cao hơn hoặc bằng** phiên bản DB.
+
+## Các bước cài đặt
+
+<Steps>
+
+1. **Cài Grid ở chế độ `HA_CONFIG`** theo trang [ASM và Grid Infrastructure](/architectures/asm-grid-infrastructure/) (bước 1-7). Kết quả: `+ASM`, diskgroup DATA, listener trong Grid home.
+
+2. **Cài DB software only** như [single instance](/architectures/single-instance/) bước 1-4 (user `oracle` thuộc thêm `asmdba`). Không chạy `netca`: listener đã có trong Grid.
+
+3. **Tạo database trên ASM bằng DBCA** (oracle). DBCA tự đăng ký DB vào Oracle Restart.
+
+   ```bash
+   dbca -silent -createDatabase -templateName General_Purpose.dbc \
+     -gdbName ORCL -sid ORCL -createAsContainerDatabase true -numberOfPDBs 1 -pdbName PDB1 \
+     -sysPassword 'Str0ng#Pass' -systemPassword 'Str0ng#Pass' -pdbAdminPassword 'Str0ng#Pass' \
+     -storageType ASM -diskGroupName +DATA -recoveryGroupName +FRA -recoveryAreaSize 20480 \
+     -enableArchive true -characterSet AL32UTF8 \
+     -memoryMgmtType AUTO_SGA -totalMemory 4096 -emConfiguration NONE
+   ```
+
+4. **Nếu database được tạo trước khi có Grid** (hoặc restore từ nơi khác), đăng ký tay:
+
+   ```bash
+   srvctl add database -db ORCL -oraclehome /u01/app/oracle/product/19.0.0/dbhome_1 \
+     -spfile +DATA/ORCL/PARAMETERFILE/spfile.ora -role PRIMARY -startoption OPEN \
+     -diskgroup DATA,FRA -policy AUTOMATIC
+   srvctl add listener -listener LISTENER -endpoints TCP:1521   # nếu chưa có
+   srvctl add service -db ORCL -service app_svc -pdb PDB1 -role PRIMARY
+   ```
+
+5. **Kiểm tra tự khởi động lại**: kill PMON của DB và xem Restart dựng lại.
+
+   ```bash
+   ps -ef | grep ora_pmon_ORCL
+   kill -9 <pid_pmon>       # chỉ làm trên lab
+   sleep 60; srvctl status database -db ORCL
+   ```
+
+</Steps>
+
+<Aside type="note">
+Với database có Grid quản lý, luôn bật/tắt bằng `srvctl`. Tắt bằng SQL*Plus vẫn được nhưng Grid ghi nhận trạng thái mục tiêu (target) khác, có thể dẫn tới nhầm lẫn khi reboot.
+</Aside>
+
+## Kiểm tra sau cài đặt
+
+```bash
+crsctl check has
+crsctl stat res -t
+srvctl config database -db ORCL
+srvctl status database -db ORCL
+srvctl status listener
+crsctl config has                 # tự khởi động khi boot (root)
+```
+
+## Lỗi thường gặp
+
+| Lỗi | Nguyên nhân | Cách xử lý |
+| --- | --- | --- |
+| `CRS-4639: Could not contact Oracle High Availability Services` | OHASD chưa chạy | `crsctl start has` (root), kiểm tra `systemctl status oracle-ohasd` |
+| DB không tự khởi động sau reboot | `-policy MANUAL` hoặc chưa đăng ký | `srvctl modify database -db ORCL -policy AUTOMATIC` |
+| `PRCD-1229` khi chạy srvctl | Dùng `srvctl` của Grid home cho DB (hoặc ngược lại) với phiên bản khác | Dùng `srvctl` của DB home để quản lý DB |
+| Listener chạy hai bản | Có listener trong DB home và Grid home | Chỉ dùng listener của Grid home, xóa cái trong DB home |
+| Đổi hostname/IP | OLR lưu hostname | Cần deconfig và cấu hình lại Restart (`roothas.sh -deconfig`) |
+
+## Lệnh vận hành
+
+| Việc | Lệnh |
+| --- | --- |
+| Bật/tắt toàn bộ stack (root) | `crsctl stop has`, `crsctl start has` |
+| Bật/tắt DB | `srvctl stop database -db ORCL`, `srvctl start database -db ORCL` |
+| Tạm tắt giám sát resource | `srvctl disable database -db ORCL` |
+| Bật/tắt service | `srvctl start service -db ORCL -service app_svc` |
+| Diskgroup | `srvctl status diskgroup -diskgroup DATA` |
+| Chi tiết | [Sổ tay ASM và Grid](/commands/asm-grid/) |
+
+## Tham khảo
+
+- [Administrator's Guide 19c: Configuring Automatic Restart of an Oracle Database](https://docs.oracle.com/en/database/oracle/oracle-database/19/admin/configuring-automatic-restart-of-an-oracle-database.html)

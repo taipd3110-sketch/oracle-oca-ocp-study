@@ -1,0 +1,204 @@
+---
+title: "Ngày 2 · Công cụ quản trị"
+description: Dùng thành thạo SQL*Plus, SQLcl, SQL Developer, EM Express, DBCA và biết tra cứu data dictionary, dynamic performance view đúng lúc.
+sidebar:
+  order: 2
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Kết nối được vào database bằng SQL*Plus với nhiều kiểu xác thực và nhiều cú pháp kết nối.
+- Biết khi nào dùng SQL Developer, SQLcl, EM Express, Enterprise Manager Cloud Control.
+- Dùng DBCA ở chế độ giao diện và chế độ silent để tạo, cấu hình, xóa database.
+- Phân biệt data dictionary view (`DBA_`, `ALL_`, `USER_`, `CDB_`) với dynamic performance view (`V$`, `GV$`) và biết view nào xem được ở trạng thái nào của instance.
+
+## Khái niệm chính
+
+### SQL*Plus
+
+**SQL*Plus** là công cụ dòng lệnh đi kèm mọi bản cài Oracle Database và Instant Client. Đây là công cụ DBA dùng nhiều nhất vì chạy được khi instance chưa khởi động (để `STARTUP`) và chạy được script tự động.
+
+Các kiểu kết nối:
+
+```bash title="Kết nối bằng SQL*Plus"
+# Xác thực hệ điều hành (OS user thuộc nhóm OSDBA, thường là dba)
+sqlplus / as sysdba
+
+# Không kết nối ngay, kết nối sau bằng CONNECT
+sqlplus /nolog
+SQL> CONNECT sys@orclpdb AS SYSDBA
+
+# User thường qua Easy Connect: host:port/service_name
+sqlplus hr@//dbhost:1521/orclpdb
+
+# Dùng alias trong tnsnames.ora
+sqlplus system@ORCLPDB
+```
+
+<Aside type="tip">
+Không nên gõ mật khẩu ngay trên dòng lệnh (`sqlplus hr/hr@...`) vì mật khẩu có thể lộ qua lịch sử shell hoặc danh sách process. Hãy để SQL*Plus hỏi mật khẩu.
+</Aside>
+
+Lệnh SQL*Plus (không phải SQL, không cần dấu chấm phẩy) hay dùng:
+
+| Lệnh | Tác dụng |
+|---|---|
+| `DESCRIBE` (`DESC`) | Xem cấu trúc bảng/view/package |
+| `SET LINESIZE 200 PAGESIZE 100` | Định dạng output |
+| `COLUMN name FORMAT a30` | Định dạng cột |
+| `SPOOL file.log` / `SPOOL OFF` | Ghi output ra file |
+| `@script.sql`, `@@script.sql` | Chạy script (`@@` tìm trong cùng thư mục với script gọi) |
+| `SHOW USER`, `SHOW CON_NAME`, `SHOW PARAMETER sga` | Xem thông tin nhanh |
+| `HOST` hoặc `!` | Chạy lệnh hệ điều hành |
+| `SET AUTOCOMMIT`, `SET TIMING ON`, `SET SERVEROUTPUT ON` | Thiết lập phiên |
+
+Khi thoát SQL*Plus bằng `EXIT` thông thường, transaction đang dở được **commit** (hành vi mặc định, đổi được bằng `SET EXITCOMMIT OFF`).
+
+### SQLcl và SQL Developer
+
+- **SQLcl** (`sql`): công cụ dòng lệnh viết bằng Java, tương thích lệnh SQL*Plus, thêm tính năng như lịch sử lệnh, tự hoàn thành, định dạng output (`SET SQLFORMAT csv`), lệnh `INFO`, `DDL`. Có sẵn trong `$ORACLE_HOME/sqldeveloper/sqlcl` ở 19c hoặc tải riêng.
+- **SQL Developer**: IDE đồ họa miễn phí. Có DBA panel (quản lý tablespace, user, RMAN, Data Pump, AWR), Data Modeler, công cụ migrate. Kết nối qua JDBC thin (không cần Oracle Client).
+
+### Enterprise Manager Database Express (EM Express)
+
+EM Express là công cụ web nhẹ chạy **bên trong database** (dùng XML DB, không cần middleware). Mỗi database (và từng PDB) có thể có cổng riêng.
+
+```sql title="Cấu hình cổng EM Express"
+-- Xem cổng hiện tại
+SELECT dbms_xdb_config.gethttpsport() FROM dual;
+
+-- Đặt cổng HTTPS 5500 (chạy trong CDB$ROOT hoặc trong PDB)
+EXEC dbms_xdb_config.sethttpsport(5500);
+
+-- Truy cập: https://dbhost:5500/em
+```
+
+EM Express giúp xem hiệu năng (Performance Hub), quản lý cấu hình bộ nhớ, tablespace, user, role, tham số. EM Express **không** có chức năng startup database (vì nó chạy trong database) và không quản lý nhiều database cùng lúc. Để quản lý tập trung nhiều database, host, middleware thì dùng **Enterprise Manager Cloud Control** (cài riêng, có agent trên từng host, repository database riêng).
+
+### DBCA, NETCA và các công cụ khác
+
+| Công cụ | Dùng để |
+|---|---|
+| **DBCA** (Database Configuration Assistant) | Tạo/xóa database, tạo template, cấu hình EM Express, tạo/xóa/plug/unplug PDB |
+| **NETCA**, **Net Manager** (`netmgr`) | Tạo listener, cấu hình naming method, tnsnames.ora |
+| **DBUA** / **AutoUpgrade** | Nâng cấp database (Ngày 25) |
+| **ADRCI** | Xem alert log, incident, đóng gói chẩn đoán (Ngày 3) |
+| **srvctl** | Quản lý database, listener khi có Oracle Restart hoặc RAC |
+| **orapwd** | Tạo password file |
+| **lsnrctl** | Quản lý listener |
+
+DBCA chạy được ở chế độ **silent** với response file hoặc tham số dòng lệnh, phù hợp tự động hóa:
+
+```bash title="Tạo CDB bằng DBCA silent (rút gọn)"
+dbca -silent -createDatabase \
+  -templateName General_Purpose.dbc \
+  -gdbName orcl -sid orcl \
+  -createAsContainerDatabase true \
+  -numberOfPDBs 1 -pdbName orclpdb \
+  -sysPassword ******** -systemPassword ******** -pdbAdminPassword ******** \
+  -storageType FS -datafileDestination /u01/app/oracle/oradata \
+  -characterSet AL32UTF8 -memoryMgmtType auto_sga -totalMemory 2048
+```
+
+Template của DBCA: **General Purpose / Transaction Processing** và **Data Warehouse** là template có sẵn datafile (tạo nhanh vì chỉ cần restore); **Custom Database** tạo từ đầu bằng script nên chậm hơn nhưng linh hoạt.
+
+### Data dictionary
+
+**Data dictionary** là tập bảng và view read-only chứa metadata của database: user, đối tượng, quyền, dung lượng… Bảng gốc thuộc schema SYS, nằm trong tablespace SYSTEM, được Oracle tự cập nhật khi chạy DDL. Không bao giờ sửa trực tiếp bảng gốc.
+
+| Tiền tố | Phạm vi | Ai xem được |
+|---|---|---|
+| `USER_` | Đối tượng do user hiện tại sở hữu (không có cột OWNER) | Mọi user |
+| `ALL_` | Đối tượng user hiện tại có quyền truy cập | Mọi user |
+| `DBA_` | Toàn bộ trong database/container hiện tại | User có quyền (ví dụ role DBA, `SELECT ANY DICTIONARY`, `SELECT_CATALOG_ROLE`) |
+| `CDB_` | Toàn bộ các container (có cột `CON_ID`) khi truy vấn từ CDB$ROOT | Như DBA_, có thêm common user |
+
+View `DICTIONARY` (synonym `DICT`) liệt kê tất cả view dictionary kèm mô tả, rất hữu ích khi quên tên view.
+
+### Dynamic performance view (V$)
+
+Các view `V$` phản ánh trạng thái **hiện tại** của instance, dữ liệu lấy từ bộ nhớ và control file, thay đổi liên tục. Thực chất là synonym public trỏ tới view `V_$` trên các bảng ảo `X$`. `GV$` là phiên bản dùng cho RAC (có cột `INST_ID`). `V$FIXED_TABLE` liệt kê tất cả.
+
+Một điểm rất hay ra thi là view nào dùng được ở trạng thái nào:
+
+| Trạng thái instance | View truy vấn được |
+|---|---|
+| NOMOUNT | View đọc từ bộ nhớ: `V$INSTANCE`, `V$PARAMETER`, `V$SGA`, `V$PROCESS`, `V$BGPROCESS`, `V$SESSION`, `V$OPTION`, `V$VERSION` |
+| MOUNT | Thêm view đọc từ control file: `V$DATABASE`, `V$DATAFILE`, `V$CONTROLFILE`, `V$LOGFILE`, `V$LOG`, `V$TABLESPACE` |
+| OPEN | Thêm data dictionary view (`DBA_`, `ALL_`, `USER_`) vì chúng nằm trong tablespace SYSTEM |
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Tìm view theo từ khóa | `SELECT table_name FROM dict WHERE table_name LIKE '%TABLESPACE%';` |
+| Cột của một view | `DICT_COLUMNS`, `DESC dba_users` |
+| Phiên bản database | `V$VERSION`, `V$INSTANCE` |
+| Trạng thái instance | `SELECT instance_name, status FROM v$instance;` |
+| Thông tin database | `SELECT name, open_mode, log_mode, cdb FROM v$database;` |
+| Option được cài | `V$OPTION` |
+| Cổng EM Express | `DBMS_XDB_CONFIG.GETHTTPSPORT` |
+
+```sql title="Ví dụ tra cứu"
+SQL> SELECT instance_name, status, version FROM v$instance;
+
+INSTANCE_NAME    STATUS       VERSION
+---------------- ------------ -----------------
+orcl             OPEN         19.0.0.0.0
+
+SQL> SELECT name, open_mode, log_mode, cdb FROM v$database;
+
+NAME      OPEN_MODE            LOG_MODE     CDB
+--------- -------------------- ------------ ---
+ORCL      READ WRITE           ARCHIVELOG   YES
+
+SQL> SELECT owner, object_type, COUNT(*) FROM dba_objects
+  2  WHERE owner = 'HR' GROUP BY owner, object_type;
+```
+
+## Điểm hay ra thi
+
+- `USER_` view không có cột OWNER; `ALL_` là đối tượng bạn có quyền truy cập, không phải "tất cả".
+- `CDB_` view truy vấn từ root thấy dữ liệu của mọi container đang mở; truy vấn trong PDB chỉ thấy PDB đó.
+- Ở NOMOUNT chỉ đọc được view lấy từ bộ nhớ; `V$DATABASE`, `V$DATAFILE` cần MOUNT; `DBA_` view cần OPEN.
+- Data dictionary nằm trong tablespace SYSTEM, thuộc SYS; được cập nhật tự động bởi DDL.
+- EM Express chạy bên trong database nên không startup được database; EM Cloud Control mới quản lý tập trung nhiều target.
+- DBCA làm được: tạo/xóa database, quản lý template, cấu hình EM Express, quản lý PDB. DBCA ở 19c có chế độ silent.
+- Thoát SQL*Plus bình thường thì transaction đang mở được commit; mất kết nối bất thường thì rollback.
+- `sqlplus / as sysdba` dùng xác thực OS, không cần password file.
+
+## Khác biệt 12c → 19c
+
+- EM Express 12.1 dùng Flash; từ các bản sau giao diện dùng Oracle JET (HTML5), không cần Flash.
+- DBCA 19c có thêm các thao tác như `-createDuplicateDB` (tạo bản sao database, cần kiểm tra yêu cầu phiên bản), `-relocatePDB`, quản lý PDB từ xa.
+- Từ 19c SQLcl được đóng gói cùng Oracle Home (cần kiểm tra đường dẫn trên bản cài của bạn).
+
+## Tự kiểm tra
+
+1. Instance đang ở NOMOUNT. Truy vấn `SELECT * FROM v$datafile` có chạy được không? Vì sao?
+2. Một developer chỉ có `CREATE SESSION`. Truy vấn `ALL_TABLES` sẽ trả về những gì?
+3. Bạn muốn tìm tất cả view dictionary liên quan đến "UNDO" nhưng không nhớ tên. Viết câu lệnh.
+4. Nêu hai điểm khác nhau giữa EM Express và EM Cloud Control.
+5. Vì sao template "General Purpose" của DBCA tạo database nhanh hơn template "Custom Database"?
+
+<details>
+<summary>Đáp án</summary>
+
+1. Không. `V$DATAFILE` lấy thông tin từ control file, mà control file chỉ được đọc khi instance chuyển sang MOUNT.
+2. Các bảng user đó sở hữu (thường không có nếu chưa tạo bảng) cộng các bảng đã được cấp quyền truy cập (trực tiếp hoặc qua PUBLIC).
+3. `SELECT table_name, comments FROM dictionary WHERE table_name LIKE '%UNDO%';`
+4. EM Express chạy trong database, cài sẵn, chỉ quản lý một database/PDB và không startup được database. EM Cloud Control cài riêng với agent và repository, quản lý nhiều database, host, có job, cảnh báo, startup/shutdown.
+5. Template có datafile được restore từ bản backup sẵn trong Oracle Home, không phải chạy script tạo data dictionary từ đầu.
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-03-cong-cu/](/labs/lab-03-cong-cu/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=instance](/luyen-thi/?exam=1z0-082&topic=instance)
+- SQL*Plus User's Guide and Reference 19c: [docs.oracle.com/en/database/oracle/oracle-database/19/sqpug/](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqpug/)
+- Database 2 Day DBA 19c (EM Express, DBCA): [docs.oracle.com/en/database/oracle/oracle-database/19/admqs/](https://docs.oracle.com/en/database/oracle/oracle-database/19/admqs/)
+- Database Reference 19c (danh mục view): [docs.oracle.com/en/database/oracle/oracle-database/19/refrn/](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/)

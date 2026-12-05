@@ -1,0 +1,250 @@
+---
+title: Real Application Clusters (RAC)
+description: Kiến trúc Oracle RAC 19c, yêu cầu mạng và storage, các bước cài Grid cluster và RAC database trên Oracle Linux 8, kiểm tra, lỗi thường gặp và vận hành.
+sidebar:
+  order: 5
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+## Định nghĩa và khi nào dùng
+
+**Oracle RAC** cho phép **nhiều instance trên nhiều máy chủ cùng mở một database** nằm trên storage dùng chung. Các instance phối hợp buffer cache qua mạng riêng (interconnect) bằng **Cache Fusion**, nên mọi node đều đọc/ghi được mọi dữ liệu.
+
+Dùng khi:
+- Cần chịu lỗi một máy chủ với thời gian gián đoạn vài giây tới vài chục giây (session chuyển sang node còn sống).
+- Cần bảo trì/vá rolling (từng node) mà không dừng toàn bộ dịch vụ.
+- Cần mở rộng ngang khi một máy không đủ CPU.
+
+RAC **không** bảo vệ khỏi hỏng storage dùng chung, mất cả trung tâm dữ liệu hoặc lỗi logic: cần [Data Guard](/architectures/data-guard/) và backup. License: RAC là option của Enterprise Edition; từ 19c **Standard Edition 2 không còn hỗ trợ RAC**. RAC One Node là lựa chọn rẻ hơn (một instance chạy, chuyển node khi cần).
+
+## Thành phần
+
+| Thành phần | Vai trò |
+| --- | --- |
+| Node | Máy chủ chạy Grid + một instance DB |
+| Public network | Mạng ứng dụng; mỗi node có IP public |
+| VIP | Virtual IP mỗi node, chuyển sang node khác khi node chết để client nhận lỗi nhanh |
+| SCAN | Single Client Access Name: một tên DNS phân giải ra 3 IP, client chỉ cần biết tên này |
+| SCAN listener, local listener | SCAN listener điều hướng tới local listener của node ít tải |
+| Private interconnect | Mạng riêng tốc độ cao (10 GbE+) cho heartbeat và Cache Fusion |
+| Shared storage | ASM diskgroup trên SAN/iSCSI/NFS mà mọi node thấy |
+| OCR, voting disk | Cấu hình cluster và quyết định membership |
+| GCS, GES (LMSn, LMD, LMON, LCK) | Dịch vụ quản lý block và enqueue toàn cục |
+| Undo, redo thread | Mỗi instance có undo tablespace và redo thread riêng |
+| Service | Định nghĩa instance preferred/available; nền cho cân bằng tải và failover |
+
+## Sơ đồ
+
+```text
+                      Clients  --->  rac-scan.example.com (3 IP)
+                                         |
+                 +-----------------------+-----------------------+
+                 |  SCAN listeners (phân tán trên các node)      |
+          +------v------+                                 +------v------+
+          |   rac1      |   private interconnect          |   rac2      |
+          | VIP rac1-vip|<=== 10.0.0.0/24 (Cache Fusion)==>| VIP rac2-vip|
+          | +ASM1       |                                 | +ASM2       |
+          | ORCL1       |                                 | ORCL2       |
+          | undo1/thread1                                 | undo2/thread2
+          +------|------+                                 +------|------+
+                 |                                               |
+          =================== Shared storage (ASM) ======================
+          | +OCRVOTE (OCR, voting) | +DATA (datafiles, redo) | +FRA      |
+          ================================================================
+```
+
+## Yêu cầu phần cứng, mạng và OS
+
+| Hạng mục | Yêu cầu |
+| --- | --- |
+| Node | 2+ máy cùng kiến trúc, cùng phiên bản OS và kernel |
+| RAM | 8 GB tối thiểu cho Grid; production thường 64 GB+ mỗi node |
+| NIC | Tối thiểu 2: public và private; khuyến nghị bonding cho mỗi mạng |
+| IP mỗi node | 1 public, 1 VIP (cùng subnet public), 1 private |
+| SCAN | 3 IP cùng subnet public, đăng ký trong DNS (round robin). Lab có thể dùng 1 IP trong `/etc/hosts` nhưng không khuyến nghị |
+| Interconnect | 10 GbE trở lên, switch riêng hoặc VLAN riêng, không định tuyến; jumbo frame (MTU 9000) tùy chọn, phải đồng bộ end-to-end |
+| Storage | LUN dùng chung, mọi node thấy cùng disk; ASM khuyến nghị |
+| Thời gian | `chrony` đồng bộ trên mọi node (hoặc để CTSS chạy chế độ active khi không có NTP) |
+| SSH | User `grid` và `oracle` SSH không mật khẩu giữa các node (installer có thể tự cấu hình) |
+| Firewall, SELinux | Mở cổng giữa các node hoặc tắt firewall trên interconnect; SELinux permissive hoặc enforcing có policy đúng |
+
+Ví dụ `/etc/hosts` (DNS vẫn cần cho SCAN):
+
+```text
+# public
+192.168.56.11  rac1.example.com  rac1
+192.168.56.12  rac2.example.com  rac2
+# VIP
+192.168.56.21  rac1-vip.example.com  rac1-vip
+192.168.56.22  rac2-vip.example.com  rac2-vip
+# private
+10.0.0.11      rac1-priv
+10.0.0.12      rac2-priv
+# SCAN (production: 3 IP trong DNS, không để ở đây)
+# 192.168.56.31-33  rac-scan.example.com
+```
+
+## Các bước cài đặt (2 node, 19c trên OL8)
+
+<Steps>
+
+1. **Chuẩn bị OS trên mọi node** như [ASM và Grid Infrastructure](/architectures/asm-grid-infrastructure/) bước 1-2: preinstall RPM, user `grid`/`oracle` cùng UID/GID trên mọi node, thư mục, udev/AFD cho disk dùng chung, `chrony`, tắt `avahi-daemon`.
+
+2. **Kiểm tra trước bằng cluvfy** (grid, node 1) sau khi giải nén Grid home.
+
+   ```bash
+   cd /u01/app/19.0.0/grid
+   ./runcluvfy.sh stage -pre crsinst -n rac1,rac2 -fixup -verbose
+   ```
+
+3. **Cài Grid cluster bằng gridSetup silent** (grid, chỉ chạy trên node 1; installer copy sang node 2). Các khóa chính:
+
+   ```text title="grid_cluster.rsp (trích)"
+   oracle.install.option=CRS_CONFIG
+   ORACLE_BASE=/u01/app/grid
+   INVENTORY_LOCATION=/u01/app/oraInventory
+   oracle.install.asm.OSDBA=asmdba
+   oracle.install.asm.OSOPER=asmoper
+   oracle.install.asm.OSASM=asmadmin
+   oracle.install.crs.config.scanType=LOCAL_SCAN
+   oracle.install.crs.config.gpnp.scanName=rac-scan.example.com
+   oracle.install.crs.config.gpnp.scanPort=1521
+   oracle.install.crs.config.ClusterConfiguration=STANDALONE
+   oracle.install.crs.config.configureAsExtendedCluster=false
+   oracle.install.crs.config.clusterName=rac-cluster
+   oracle.install.crs.config.gpnp.configureGNS=false
+   oracle.install.crs.config.autoConfigureClusterNodeVIP=false
+   oracle.install.crs.config.clusterNodes=rac1.example.com:rac1-vip.example.com,rac2.example.com:rac2-vip.example.com
+   # 1 = public, 5 = ASM & private, 3 = không dùng
+   oracle.install.crs.config.networkInterfaceList=ens160:192.168.56.0:1,ens192:10.0.0.0:5
+   oracle.install.crs.config.storageOption=FLEX_ASM_STORAGE
+   oracle.install.crs.configureGIMR=false
+   oracle.install.asm.configureGIMRDataDG=false
+   oracle.install.asm.SYSASMPassword=Str0ng#Pass
+   oracle.install.asm.monitorPassword=Str0ng#Pass
+   oracle.install.asm.diskGroup.name=OCRVOTE
+   oracle.install.asm.diskGroup.redundancy=NORMAL
+   oracle.install.asm.diskGroup.AUSize=4
+   oracle.install.asm.diskGroup.disks=/dev/oracleasm/OCR01,/dev/oracleasm/OCR02,/dev/oracleasm/OCR03
+   oracle.install.asm.diskGroup.diskDiscoveryString=/dev/oracleasm/*
+   oracle.install.config.managementOption=NONE
+   ```
+
+   ```bash
+   export CV_ASSUME_DISTID=OEL7.8     # nếu không dùng -applyRU
+   ./gridSetup.sh -silent -applyRU /stage/<RU_patch_dir> -responseFile /stage/grid_cluster.rsp
+   ```
+
+   Tên khóa có thể khác nhẹ giữa các RU: luôn đối chiếu với `install/response/gridsetup.rsp` trong Grid home của bạn.
+
+4. **Chạy root script tuần tự** (root): `orainstRoot.sh` và `root.sh` trên rac1, đợi xong, rồi mới chạy trên rac2.
+
+   ```bash
+   /u01/app/oraInventory/orainstRoot.sh
+   /u01/app/19.0.0/grid/root.sh
+   ```
+
+5. **Chạy config tools** (grid, node 1).
+
+   ```bash
+   /u01/app/19.0.0/grid/gridSetup.sh -executeConfigTools -responseFile /stage/grid_cluster.rsp -silent
+   crsctl check cluster -all
+   ```
+
+6. **Tạo diskgroup DATA và FRA** (grid).
+
+   ```bash
+   asmca -silent -createDiskGroup -diskGroupName DATA -diskList /dev/oracleasm/DATA01,/dev/oracleasm/DATA02 -redundancy EXTERNAL -au_size 4
+   asmca -silent -createDiskGroup -diskGroupName FRA  -diskList /dev/oracleasm/FRA01 -redundancy EXTERNAL -au_size 4
+   ```
+
+7. **Cài DB software cho cluster** (oracle, node 1). Giống single instance, thêm danh sách node:
+
+   ```bash
+   ./runInstaller -silent -applyRU /stage/<RU_patch_dir> \
+     oracle.install.option=INSTALL_DB_SWONLY \
+     oracle.install.db.CLUSTER_NODES=rac1,rac2 \
+     UNIX_GROUP_NAME=oinstall INVENTORY_LOCATION=/u01/app/oraInventory \
+     ORACLE_HOME=/u01/app/oracle/product/19.0.0/dbhome_1 ORACLE_BASE=/u01/app/oracle \
+     oracle.install.db.InstallEdition=EE \
+     oracle.install.db.OSDBA_GROUP=dba oracle.install.db.OSOPER_GROUP=oper \
+     oracle.install.db.OSBACKUPDBA_GROUP=backupdba oracle.install.db.OSDGDBA_GROUP=dgdba \
+     oracle.install.db.OSKMDBA_GROUP=kmdba oracle.install.db.OSRACDBA_GROUP=racdba
+   # root.sh trên từng node
+   ```
+
+8. **Tạo RAC database bằng DBCA** (oracle).
+
+   ```bash
+   dbca -silent -createDatabase -templateName General_Purpose.dbc \
+     -databaseConfigType RAC -nodelist rac1,rac2 \
+     -gdbName ORCL -sidPrefix ORCL \
+     -createAsContainerDatabase true -numberOfPDBs 1 -pdbName PDB1 \
+     -sysPassword 'Str0ng#Pass' -systemPassword 'Str0ng#Pass' -pdbAdminPassword 'Str0ng#Pass' \
+     -storageType ASM -diskGroupName +DATA -recoveryGroupName +FRA -recoveryAreaSize 51200 \
+     -enableArchive true -characterSet AL32UTF8 \
+     -memoryMgmtType AUTO_SGA -totalMemory 8192 -emConfiguration NONE
+   ```
+
+9. **Tạo service ứng dụng** với preferred/available và TAF/Application Continuity.
+
+   ```bash
+   srvctl add service -db ORCL -service app_svc -pdb PDB1 -preferred ORCL1,ORCL2 \
+     -failovertype TRANSACTION -commit_outcome TRUE -failoverretry 30 -failoverdelay 10
+   srvctl start service -db ORCL -service app_svc
+   ```
+
+</Steps>
+
+<Aside type="caution">
+Chạy `root.sh` song song trên nhiều node hoặc chạy lại khi lần đầu lỗi giữa chừng mà không deconfig (`rootcrs.sh -deconfig -force`) là nguyên nhân phổ biến nhất khiến cluster hỏng ngay từ đầu.
+</Aside>
+
+## Kiểm tra sau cài đặt
+
+```bash
+crsctl check cluster -all
+crsctl stat res -t
+olsnodes -n -s
+srvctl status database -db ORCL
+srvctl config scan
+srvctl status scan_listener
+oifcfg getif
+cluvfy stage -post crsinst -n all
+```
+
+```sql
+SELECT inst_id, instance_name, host_name, status FROM gv$instance;
+SELECT inst_id, name, ip_address, is_public FROM gv$cluster_interconnects;
+SELECT thread#, status, enabled FROM v$thread;
+```
+
+## Lỗi thường gặp
+
+| Lỗi | Nguyên nhân | Cách xử lý |
+| --- | --- | --- |
+| `PRVF-4657` / `PRVF-4664` khi cluvfy | SCAN không phân giải đúng 3 IP, DNS sai | Sửa DNS; lab chấp nhận cảnh báo nếu dùng `/etc/hosts` |
+| `root.sh` node 2 lỗi `CRS-4402`/không join được | Interconnect bị firewall chặn, multicast/MTU lệch | Mở firewall, kiểm tra `ping -M do -s 8972` nếu dùng jumbo frame |
+| Node bị evict liên tục | Interconnect chập chờn, I/O tới voting disk chậm, CPU quá tải | Đọc `ocssd.trc`, `alert.log` Clusterware, OSWatcher |
+| Wait `gc buffer busy`, `gc cr request` cao | Hot block giữa các node, interconnect chậm | Phân vùng ứng dụng theo service, sequence `CACHE` lớn, reverse key index có cân nhắc |
+| `ORA-29702` khi khởi động instance | Cluster stack chưa chạy | `crsctl check crs`, khởi động CRS |
+| Clock skew | NTP/chrony không đồng bộ | Cấu hình `chrony` đúng trên mọi node |
+
+## Lệnh vận hành
+
+| Việc | Lệnh |
+| --- | --- |
+| Trạng thái | `srvctl status database -db ORCL -verbose` |
+| Dừng một instance | `srvctl stop instance -db ORCL -instance ORCL1 -stopoption immediate` |
+| Chuyển service | `srvctl relocate service -db ORCL -service app_svc -oldinst ORCL1 -newinst ORCL2` |
+| Dừng stack một node (root) | `crsctl stop crs` |
+| Vá rolling | `opatchauto apply` lần lượt từng node, rồi `datapatch` một lần |
+| Kill session RAC | `ALTER SYSTEM KILL SESSION 'sid,serial#,@inst' IMMEDIATE;` |
+| Chi tiết | [Sổ tay ASM và Grid](/commands/asm-grid/) |
+
+## Tham khảo
+
+- [Real Application Clusters Administration and Deployment Guide 19c](https://docs.oracle.com/en/database/oracle/oracle-database/19/racad/)
+- [Grid Infrastructure Installation Guide for Linux 19c](https://docs.oracle.com/en/database/oracle/oracle-database/19/cwlin/)
+- Bài học: [Data Guard, RAC, ASM tổng quan](/lessons/ocp/11-data-guard-rac-tong-quan/)

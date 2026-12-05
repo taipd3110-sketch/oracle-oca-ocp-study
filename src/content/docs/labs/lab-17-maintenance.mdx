@@ -1,0 +1,255 @@
+---
+title: "Lab 17 · Bảo trì chủ động: AWR, ADDM, maintenance task"
+description: Tạo snapshot AWR quanh một workload gây buffer busy waits, đọc khuyến nghị ADDM, sửa bằng ASSM và đo lại; xem automated maintenance task. Khoảng 60 phút.
+sidebar:
+  order: 17
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~60 phút · **Bài học:** [/lessons/ocp/07-performance-awr/](/lessons/ocp/07-performance-awr/) · **Chủ đề thi:** 1Z0-082/083 – Database Maintenance, AWR, ADDM
+
+## Mục tiêu
+
+- Xem và chỉnh cấu hình AWR (interval, retention), tạo snapshot thủ công.
+- Tạo một workload có vấn đề concurrency (bảng nằm trong tablespace **không** dùng ASSM).
+- Chạy ADDM giữa hai snapshot, đọc finding và recommendation.
+- Áp dụng khuyến nghị (chuyển bảng sang tablespace ASSM), chạy lại và so sánh.
+- Xem các automated maintenance task và maintenance window.
+
+## Chuẩn bị
+
+- CDB `ORCLCDB`, PDB `ORCLPDB1`.
+- AWR/ADDM thuộc **Diagnostics Pack** (license riêng). Kiểm tra `SHOW PARAMETER control_management_pack_access` = `DIAGNOSTIC+TUNING` trên máy lab.
+- Activity Guide theo dõi biểu đồ Average Active Sessions và đọc ADDM trong Cloud Control. Lab này tạo snapshot và báo cáo ADDM ở **CDB$ROOT** bằng SQL*Plus (mặc định 19c chỉ tự tạo snapshot ở mức CDB; snapshot mức PDB cần `AWR_PDB_AUTOFLUSH_ENABLED=TRUE`). EM Express → **Performance Hub** vẫn xem được song song.
+- Script gốc `lab_17_01_04.sh` dùng hàm `cpufactor` để tính số session theo số CPU; ở đây dùng cố định 12 session, giảm nếu máy yếu.
+
+## Các bước
+
+<Steps>
+
+1. **Cấu hình AWR hiện tại**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> SELECT con_id, snap_interval, retention FROM cdb_hist_wr_control;
+   SQL> SELECT snap_id, TO_CHAR(end_interval_time,'DD/MM HH24:MI') t
+          FROM dba_hist_snapshot ORDER BY snap_id DESC FETCH FIRST 5 ROWS ONLY;
+   ```
+
+   Kết quả mong đợi: interval 1 giờ, retention 8 ngày (mặc định).
+
+2. **Tạo tablespace không dùng ASSM và user SPCT**
+
+   Gộp `lab_17_01_01.sh` và `lab_17_01_02.sh`:
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> CREATE SMALLFILE TABLESPACE tbsspc
+          DATAFILE '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/tbsspc01.dbf' SIZE 50M
+          AUTOEXTEND ON NEXT 10M MAXSIZE 200M
+          LOGGING EXTENT MANAGEMENT LOCAL
+          SEGMENT SPACE MANAGEMENT MANUAL;
+   SQL> CREATE USER spct IDENTIFIED BY oracle_4U ACCOUNT UNLOCK
+          DEFAULT TABLESPACE tbsspc TEMPORARY TABLESPACE temp;
+   SQL> GRANT connect, resource, dba TO spct;
+   SQL> SELECT tablespace_name, segment_space_management FROM dba_tablespaces WHERE tablespace_name = 'TBSSPC';
+   ```
+
+   Kiểm tra: `SEGMENT_SPACE_MANAGEMENT` = `MANUAL` (dùng freelist, dễ tranh chấp block khi nhiều session insert đồng thời).
+
+3. **Tạo bảng, snapshot đầu**
+
+   Tương đương `lab_17_01_03.sh`:
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = CDB$ROOT;
+   SQL> EXEC DBMS_ADVISOR.SET_DEFAULT_TASK_PARAMETER('ADDM', 'DB_ACTIVITY_MIN', 30);
+   SQL> CONNECT spct/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE TABLE spct (id NUMBER, name VARCHAR2(2000));
+   SQL> EXEC DBMS_STATS.GATHER_TABLE_STATS('SPCT', 'SPCT');
+   SQL> CONNECT / AS SYSDBA
+   SQL> EXEC DBMS_WORKLOAD_REPOSITORY.CREATE_SNAPSHOT();
+   SQL> SELECT MAX(snap_id) begin_snap FROM dba_hist_snapshot;
+   ```
+
+   Ghi lại `begin_snap`. `DB_ACTIVITY_MIN` (giây) giảm ngưỡng hoạt động tối thiểu để ADDM chịu phân tích một khoảng ngắn.
+
+4. **Chạy workload**
+
+   Script SQL (nội dung `lab_17_01_04.sql`):
+
+   ```bash
+   $ mkdir -p /home/oracle/lab17 && cd /home/oracle/lab17
+   $ cat > load.sql <<'EOF'
+   begin
+     for t in 1..20000 loop
+       insert into spct values (null, 'a');
+       commit;
+     end loop;
+   end;
+   /
+   exit
+   EOF
+   $ cat > load.sh <<'EOF'
+   #!/bin/bash
+   for i in $(seq 1 12); do
+     sqlplus -s spct/oracle_4U@localhost:1521/orclpdb1 @/home/oracle/lab17/load.sql &
+   done
+   wait
+   EOF
+   $ chmod +x load.sh && time ./load.sh
+   ```
+
+   Trong lúc chạy, ở terminal khác quan sát:
+
+   ```sql
+   SQL> SELECT event, COUNT(*) FROM v$session
+         WHERE username = 'SPCT' AND state = 'WAITING' GROUP BY event ORDER BY 2 DESC;
+   ```
+
+   Kiểm tra: thấy `buffer busy waits`, `enq: HW - contention` hoặc `log file sync` nổi lên. Trên EM Express → Performance Hub, biểu đồ Average Active Sessions có một "gò" màu Concurrency.
+
+5. **Snapshot cuối và báo cáo ADDM**
+
+   Tương đương `lab_17_01_05.sh`, đợi workload xong thêm khoảng 1 phút rồi:
+
+   ```sql
+   SQL> CONNECT / AS SYSDBA
+   SQL> EXEC DBMS_WORKLOAD_REPOSITORY.CREATE_SNAPSHOT();
+   SQL> SELECT MAX(snap_id) end_snap FROM dba_hist_snapshot;
+   SQL> VAR tname VARCHAR2(60)
+   SQL> BEGIN
+          :tname := 'ADDM_LAB17_1';
+          DBMS_ADDM.ANALYZE_DB(:tname, &begin_snap, &end_snap);
+        END;
+        /
+   SQL> SET LONG 1000000 PAGESIZE 0 LINESIZE 200
+   SQL> SELECT DBMS_ADDM.GET_REPORT(:tname) FROM dual;
+   ```
+
+   Hoặc dùng script có sẵn: `@?/rdbms/admin/addmrpt.sql` (nhập begin/end snap khi được hỏi).
+
+   Kết quả mong đợi (rút gọn, tùy máy):
+
+   ```text
+   Finding 1: Buffer Busy - Hot Objects
+   Impact is 3.2 active sessions, 85% of total activity.
+   Read and write contention on database blocks was consuming significant database time.
+      Recommendation 1: Schema Changes
+      Action: Consider using Oracle's Automatic Segment Space Management (ASSM)
+              for the segments "SPCT.SPCT" ...
+   ```
+
+   Kiểm tra: ADDM chỉ ra bảng `SPCT.SPCT` và khuyến nghị ASSM – trùng kết luận trong guide.
+
+6. **Áp dụng khuyến nghị: tablespace ASSM**
+
+   Tương đương bước 7 của guide và `lab_17_01_07.sh`:
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> CREATE SMALLFILE TABLESPACE tbsspc2
+          DATAFILE '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/tbsspc02.dbf' SIZE 50M
+          LOGGING EXTENT MANAGEMENT LOCAL SEGMENT SPACE MANAGEMENT AUTO;
+   SQL> CONNECT spct/oracle_4U@localhost:1521/orclpdb1
+   SQL> DROP TABLE spct PURGE;
+   SQL> CREATE TABLE spct (id NUMBER, name VARCHAR2(2000)) TABLESPACE tbsspc2;
+   SQL> EXEC DBMS_STATS.GATHER_TABLE_STATS('SPCT', 'SPCT');
+   SQL> CONNECT / AS SYSDBA
+   SQL> EXEC DBMS_WORKLOAD_REPOSITORY.CREATE_SNAPSHOT();
+   SQL> SELECT MAX(snap_id) begin_snap FROM dba_hist_snapshot;
+   ```
+
+7. **Chạy lại workload và so sánh**
+
+   ```bash
+   $ time /home/oracle/lab17/load.sh
+   ```
+
+   ```sql
+   SQL> EXEC DBMS_WORKLOAD_REPOSITORY.CREATE_SNAPSHOT();
+   SQL> SELECT MAX(snap_id) end_snap FROM dba_hist_snapshot;
+   SQL> BEGIN
+          :tname := 'ADDM_LAB17_2';
+          DBMS_ADDM.ANALYZE_DB(:tname, &begin_snap, &end_snap);
+        END;
+        /
+   SQL> SELECT DBMS_ADDM.GET_REPORT(:tname) FROM dual;
+   ```
+
+   Kiểm tra: finding Buffer Busy giảm mạnh hoặc biến mất; thời gian `time` ngắn hơn. Có thể vẫn còn finding nhỏ như "Commits and Rollbacks" (do commit sau mỗi dòng) – guide cũng ghi nhận điều này.
+
+8. **So sánh hai khoảng bằng AWR (tùy chọn)**
+
+   ```sql
+   SQL> @?/rdbms/admin/awrddrpt.sql
+   ```
+
+   Chọn định dạng `text`, nhập hai cặp snapshot. Báo cáo "AWR Compare Periods" cho thấy `buffer busy waits` giảm giữa hai lần chạy.
+
+9. **Automated maintenance tasks**
+
+   ```sql
+   SQL> SELECT client_name, status FROM dba_autotask_client;
+   SQL> SELECT window_name, TO_CHAR(window_next_time,'DD/MM HH24:MI') next_open, autotask_status
+          FROM dba_autotask_window_clients;
+   SQL> SELECT window_name, resource_plan, repeat_interval, duration FROM dba_scheduler_windows;
+   ```
+
+   ```text
+   CLIENT_NAME                        STATUS
+   ---------------------------------- --------
+   auto optimizer stats collection    ENABLED
+   auto space advisor                 ENABLED
+   sql tuning advisor                 ENABLED
+   ```
+
+   Kiểm tra: ba task chạy trong các window MONDAY_WINDOW … SUNDAY_WINDOW (4 giờ ngày thường, 20 giờ cuối tuần), dùng resource plan `DEFAULT_MAINTENANCE_PLAN`.
+
+10. **(Tùy chọn) Chỉnh AWR**
+
+    ```sql
+    SQL> EXEC DBMS_WORKLOAD_REPOSITORY.MODIFY_SNAPSHOT_SETTINGS(interval => 30, retention => 14*24*60);
+    SQL> SELECT snap_interval, retention FROM dba_hist_wr_control;
+    SQL> EXEC DBMS_WORKLOAD_REPOSITORY.MODIFY_SNAPSHOT_SETTINGS(interval => 60, retention => 8*24*60);
+    ```
+
+    Kiểm tra: đơn vị là phút. Đặt lại mặc định ở lệnh cuối.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SELECT task_name, status FROM dba_advisor_tasks WHERE task_name LIKE 'ADDM_LAB17%';
+SQL> SELECT segment_name, tablespace_name FROM cdb_segments WHERE owner = 'SPCT';
+```
+
+Hai task ADDM `COMPLETED`; bảng SPCT nằm trong TBSSPC2.
+
+## Dọn dẹp
+
+Tương đương `lab_17_01_11.sh`:
+
+```sql
+SQL> CONNECT / AS SYSDBA
+SQL> EXEC DBMS_ADVISOR.DELETE_TASK('ADDM_LAB17_1');
+SQL> EXEC DBMS_ADVISOR.DELETE_TASK('ADDM_LAB17_2');
+SQL> EXEC DBMS_ADVISOR.SET_DEFAULT_TASK_PARAMETER('ADDM', 'DB_ACTIVITY_MIN', 300);
+SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+SQL> DROP USER spct CASCADE;
+SQL> DROP TABLESPACE tbsspc INCLUDING CONTENTS AND DATAFILES;
+SQL> DROP TABLESPACE tbsspc2 INCLUDING CONTENTS AND DATAFILES;
+```
+
+```bash
+$ rm -rf /home/oracle/lab17
+```
+
+Giá trị mặc định của `DB_ACTIVITY_MIN` là 300 giây.
+
+## Câu hỏi suy ngẫm
+
+- Vì sao ASSM giảm buffer busy waits khi nhiều session cùng insert?
+- ADDM chạy tự động sau mỗi snapshot AWR. Nếu bạn chỉ có Standard Edition (không có Diagnostics Pack) thì dùng gì thay thế (Statspack)?
+- Khác nhau giữa ADDM, Real-Time ADDM và Compare Period ADDM?

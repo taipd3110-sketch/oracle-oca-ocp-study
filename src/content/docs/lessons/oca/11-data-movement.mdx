@@ -1,0 +1,270 @@
+---
+title: "Ngày 11 · Di chuyển dữ liệu"
+description: Dùng Data Pump (expdp/impdp), SQL*Loader và external table để di chuyển, nạp và chia sẻ dữ liệu giữa các database và file.
+sidebar:
+  order: 11
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Mô tả kiến trúc Data Pump: client, master process, worker, master table, directory object.
+- Export và import theo các mode (full, schema, table, tablespace, transportable) với các tham số remap, filter, parallel.
+- Quản lý job Data Pump ở chế độ interactive (attach, stop, restart).
+- Viết control file SQL*Loader; phân biệt conventional path và direct path; dùng express mode.
+- Tạo external table với driver ORACLE_LOADER và ORACLE_DATAPUMP.
+
+## Khái niệm chính
+
+### Data Pump: kiến trúc
+
+**Data Pump** là công cụ export/import tốc độ cao **chạy phía server**. `expdp` và `impdp` chỉ là client gọi package `DBMS_DATAPUMP`; công việc thật do các process trên server làm, nên file dump luôn nằm **trên máy chủ database**.
+
+| Thành phần | Vai trò |
+|---|---|
+| Client `expdp`/`impdp` | Gửi tham số, hiển thị tiến độ; có thể thoát mà job vẫn chạy |
+| **Master control process** (DMnn) | Điều phối job, chia việc cho worker |
+| **Master table** | Bảng tạm cùng tên với job, trong schema user chạy job; ghi trạng thái, cho phép restart; được ghi vào dump file cuối export và xóa khi job kết thúc thành công |
+| **Worker process** (DWnn) | Thực hiện unload/load; số lượng theo `PARALLEL` |
+| **Directory object** | Ánh xạ tên logic tới thư mục OS trên server |
+
+Data Pump tự chọn cách truy cập dữ liệu: **direct path** (nhanh nhất, mặc định khi có thể) hoặc **external tables** (khi bảng có đặc điểm direct path không hỗ trợ, hoặc cần parallel trong một bảng lớn), cùng **network link** khi dùng `NETWORK_LINK`.
+
+```sql title="Chuẩn bị directory object"
+CREATE OR REPLACE DIRECTORY dp_dir AS '/u01/app/oracle/dpdump';
+GRANT READ, WRITE ON DIRECTORY dp_dir TO hr;
+-- Export/import đối tượng của schema khác hoặc full cần role:
+GRANT datapump_exp_full_database, datapump_imp_full_database TO dp_admin;
+```
+
+Nếu không chỉ định `DIRECTORY`, Data Pump dùng directory `DATA_PUMP_DIR` (mặc định trỏ tới `$ORACLE_BASE/admin/<db>/dpdump` hoặc tương tự). Trong PDB, mỗi PDB có `DATA_PUMP_DIR` riêng (thư mục theo GUID của PDB).
+
+### Mode export/import
+
+| Mode | Tham số | Ghi chú |
+|---|---|---|
+| Full | `FULL=Y` | Cần role DATAPUMP_EXP_FULL_DATABASE |
+| Schema | `SCHEMAS=hr,oe` | **Mặc định**: schema của user đang kết nối |
+| Table | `TABLES=hr.employees,hr.jobs` | Có thể chỉ định partition |
+| Tablespace | `TABLESPACES=app_data` | Export các bảng trong tablespace |
+| Transportable tablespace | `TRANSPORT_TABLESPACES=app_data` | Chỉ export metadata; copy datafile bằng OS; tablespace phải READ ONLY khi export |
+| Full transportable (12c) | `FULL=Y TRANSPORTABLE=ALWAYS` | Di chuyển cả database bằng transportable |
+
+### Tham số hay dùng
+
+| Tham số | Ý nghĩa |
+|---|---|
+| `DIRECTORY`, `DUMPFILE`, `LOGFILE` | Nơi đặt file; `%U` trong DUMPFILE sinh nhiều file khi parallel |
+| `PARALLEL` | Số worker (Enterprise Edition) |
+| `CONTENT` | `ALL` (mặc định), `DATA_ONLY`, `METADATA_ONLY` |
+| `INCLUDE` / `EXCLUDE` | Lọc loại đối tượng: `EXCLUDE=STATISTICS`, `INCLUDE=TABLE:"IN ('EMPLOYEES')"` |
+| `QUERY` | Lọc hàng: `QUERY=hr.employees:"WHERE department_id = 50"` |
+| `FLASHBACK_SCN`, `FLASHBACK_TIME` | Export nhất quán tại một thời điểm |
+| `ESTIMATE_ONLY=Y` | Chỉ ước tính dung lượng |
+| `COMPRESSION` | `METADATA_ONLY` (mặc định), `DATA_ONLY`, `ALL`, `NONE`; nén data cần Advanced Compression |
+| `NETWORK_LINK` | Export/import trực tiếp qua database link (import không cần dump file) |
+| `PARFILE` | Đọc tham số từ file (tránh lỗi escape dấu nháy trên shell) |
+| `REMAP_SCHEMA`, `REMAP_TABLESPACE`, `REMAP_TABLE`, `REMAP_DATAFILE` | Đổi tên khi import |
+| `TABLE_EXISTS_ACTION` | Khi bảng đã có: `SKIP` (mặc định), `APPEND`, `TRUNCATE`, `REPLACE`; nếu `CONTENT=DATA_ONLY` thì mặc định `APPEND` |
+| `SQLFILE` | (impdp) Ghi DDL ra file thay vì thực thi |
+| `TRANSFORM` | Ví dụ `DISABLE_ARCHIVE_LOGGING:Y` (12c) giảm redo khi import |
+| `VERSION` | Tạo dump tương thích với phiên bản thấp hơn |
+| `LOGTIME` (12c) | Thêm dấu thời gian vào log |
+| `VIEWS_AS_TABLES` (12c) | Export dữ liệu của view như một bảng |
+
+```bash title="Ví dụ export/import"
+# Export schema HR, 4 luồng, bỏ thống kê
+expdp system@orclpdb DIRECTORY=dp_dir DUMPFILE=hr_%U.dmp LOGFILE=hr_exp.log \
+      SCHEMAS=hr PARALLEL=4 EXCLUDE=STATISTICS
+
+# Import sang schema khác và tablespace khác
+impdp system@pdb2 DIRECTORY=dp_dir DUMPFILE=hr_%U.dmp LOGFILE=hr_imp.log \
+      REMAP_SCHEMA=hr:hr_test REMAP_TABLESPACE=users:app_data TABLE_EXISTS_ACTION=REPLACE
+
+# Chỉ lấy DDL để xem trước
+impdp system@pdb2 DIRECTORY=dp_dir DUMPFILE=hr_%U.dmp SQLFILE=hr_ddl.sql
+
+# Import trực tiếp từ database nguồn qua database link, không cần dump file
+impdp system@pdb2 NETWORK_LINK=src_link SCHEMAS=sales LOGFILE=dp_dir:sales_net.log
+```
+
+<Aside type="caution">
+Không chạy Data Pump với `AS SYSDBA` trừ khi Oracle Support yêu cầu: SYSDBA dùng cho mục đích nội bộ và có hành vi khác (ví dụ không hỗ trợ một số tính năng nhất quán). Dùng user có role DATAPUMP_EXP/IMP_FULL_DATABASE.
+</Aside>
+
+### Chế độ interactive
+
+Nhấn **Ctrl+C** khi job đang chạy, hoặc gắn vào job đang chạy từ terminal khác bằng `ATTACH`:
+
+```bash title="Quản lý job"
+expdp system ATTACH=SYS_EXPORT_SCHEMA_01
+Export> STATUS
+Export> PARALLEL=8
+Export> ADD_FILE=hr_extra_%U.dmp
+Export> STOP_JOB=IMMEDIATE      # dừng, giữ master table để chạy tiếp
+Export> START_JOB               # chạy tiếp job đã dừng (sau khi attach lại)
+Export> KILL_JOB                # hủy, xóa master table và dump file
+Export> CONTINUE_CLIENT         # quay lại chế độ hiển thị log
+Export> EXIT_CLIENT             # thoát client, job vẫn chạy
+```
+
+Theo dõi bằng `DBA_DATAPUMP_JOBS` và `DBA_DATAPUMP_SESSIONS`. Job có trạng thái NOT RUNNING mà master table còn lại là job "mồ côi"; dọn bằng cách drop master table sau khi chắc chắn không cần restart.
+
+### SQL*Loader
+
+**SQL*Loader** (`sqlldr`) nạp dữ liệu từ file ngoài (CSV, fixed-width…) vào bảng. **Chạy phía client**: file dữ liệu có thể nằm trên máy chạy sqlldr.
+
+| File | Vai trò |
+|---|---|
+| **Control file** | Mô tả file dữ liệu, bảng đích, cách tách cột, biến đổi |
+| **Data file** | Dữ liệu nguồn (có thể nằm trong control file sau `BEGINDATA`) |
+| **Log file** | Kết quả nạp, số hàng thành công/lỗi |
+| **Bad file** | Hàng bị lỗi định dạng hoặc bị database từ chối (vi phạm constraint) |
+| **Discard file** | Hàng không thỏa điều kiện `WHEN` (tùy chọn) |
+
+```text title="emp.ctl"
+LOAD DATA
+INFILE 'emp.csv'
+BADFILE 'emp.bad'
+DISCARDFILE 'emp.dsc'
+APPEND
+INTO TABLE hr.emp_stage
+WHEN (dept_id != '99')
+FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"'
+TRAILING NULLCOLS
+( emp_id,
+  full_name   "UPPER(:full_name)",
+  hire_date   DATE "YYYY-MM-DD",
+  dept_id,
+  salary )
+```
+
+```bash
+sqlldr hr@orclpdb CONTROL=emp.ctl LOG=emp.log
+sqlldr hr@orclpdb CONTROL=emp.ctl DIRECT=TRUE      # direct path
+```
+
+Chế độ nạp: `INSERT` (mặc định, bảng phải rỗng), `APPEND`, `REPLACE` (xóa dữ liệu cũ bằng DELETE), `TRUNCATE`.
+
+| | Conventional path | Direct path (`DIRECT=TRUE`) |
+|---|---|---|
+| Cách ghi | Câu INSERT thông qua buffer cache | Định dạng block và ghi thẳng vào datafile, **phía trên HWM** |
+| Redo/undo | Sinh đầy đủ | Undo tối thiểu; có thể không sinh redo nếu bảng NOLOGGING hoặc dùng `UNRECOVERABLE` |
+| Constraint | Kiểm tra mọi constraint | Kiểm tra NOT NULL, PRIMARY KEY, UNIQUE; **tạm tắt** CHECK và FOREIGN KEY, bật lại cuối quá trình |
+| Trigger | Kích hoạt | INSERT trigger bị tắt trong khi nạp |
+| Người khác DML cùng bảng | Được | Không (bảng bị khóa) |
+| Tốc độ | Chậm hơn | Nhanh hơn nhiều |
+
+**Express mode** (12c): không cần control file. Chỉ cần tên bảng; SQL*Loader tìm file `<tên_bảng>.dat` dạng CSV trong thư mục hiện tại, tự sinh control file mẫu và log, và mặc định dùng external table để nạp nếu có thể.
+
+```bash
+sqlldr hr@orclpdb TABLE=emp_stage     # đọc emp_stage.dat
+```
+
+### External table
+
+**External table** cho phép truy vấn file ngoài database bằng SQL như bảng thường, dữ liệu **không** được lưu trong database. Chỉ đọc được (không UPDATE/DELETE/INSERT thông thường), không tạo index được.
+
+| Driver | Dùng để | Ghi chú |
+|---|---|---|
+| **ORACLE_LOADER** | Đọc file text (CSV…) | Cú pháp access parameters giống SQL*Loader; chỉ đọc |
+| **ORACLE_DATAPUMP** | Unload dữ liệu ra file dump nhị phân bằng `CREATE TABLE ... AS SELECT` và đọc lại | File chỉ ghi được một lần khi tạo bảng; dùng để chuyển dữ liệu giữa các database |
+
+```sql title="External table với ORACLE_LOADER"
+CREATE TABLE ext_emp (
+  emp_id NUMBER, full_name VARCHAR2(100), hire_date DATE, dept_id NUMBER, salary NUMBER)
+ORGANIZATION EXTERNAL (
+  TYPE ORACLE_LOADER
+  DEFAULT DIRECTORY dp_dir
+  ACCESS PARAMETERS (
+    RECORDS DELIMITED BY NEWLINE
+    SKIP 1
+    BADFILE dp_dir:'ext_emp.bad'
+    LOGFILE dp_dir:'ext_emp.log'
+    FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"'
+    MISSING FIELD VALUES ARE NULL
+    ( emp_id, full_name, hire_date DATE "YYYY-MM-DD", dept_id, salary ))
+  LOCATION ('emp.csv'))
+REJECT LIMIT UNLIMITED;
+
+INSERT /*+ APPEND */ INTO hr.employees_hist SELECT * FROM ext_emp;
+```
+
+```sql title="Unload với ORACLE_DATAPUMP"
+CREATE TABLE ext_sales_2024
+ORGANIZATION EXTERNAL (
+  TYPE ORACLE_DATAPUMP
+  DEFAULT DIRECTORY dp_dir
+  LOCATION ('sales_2024.dmp'))
+AS SELECT * FROM sales WHERE sale_date >= DATE '2024-01-01';
+```
+
+File `.dmp` này có thể copy sang database khác và tạo external table ORACLE_DATAPUMP trỏ vào để đọc. Lưu ý: định dạng của nó **không** dùng được với `impdp`.
+
+User cần quyền `READ` trên directory để đọc file, `WRITE` để ghi bad/log file (và file dump khi unload).
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Directory object | `DBA_DIRECTORIES` |
+| Job Data Pump | `DBA_DATAPUMP_JOBS`, `DBA_DATAPUMP_SESSIONS`, `V$SESSION_LONGOPS` |
+| Gắn vào job | `expdp user ATTACH=job_name` |
+| Tham số trợ giúp | `expdp HELP=Y`, `impdp HELP=Y`, `sqlldr` (không tham số) |
+| External table | `DBA_EXTERNAL_TABLES`, `DBA_EXTERNAL_LOCATIONS` |
+
+```sql title="Theo dõi job Data Pump"
+SQL> SELECT owner_name, job_name, operation, job_mode, state, degree FROM dba_datapump_jobs;
+
+OWNER_NAME JOB_NAME              OPERATION JOB_MODE STATE      DEGREE
+---------- --------------------- --------- -------- ---------- ------
+SYSTEM     SYS_EXPORT_SCHEMA_01  EXPORT    SCHEMA   EXECUTING       4
+```
+
+## Điểm hay ra thi
+
+- Data Pump chạy phía server; dump file nằm trên server, trong thư mục của directory object. SQL*Loader chạy phía client.
+- Master table nằm trong schema của user chạy job, cùng tên job; cho phép STOP_JOB rồi START_JOB.
+- Mode mặc định của expdp là SCHEMA (schema của user đang kết nối).
+- `TABLE_EXISTS_ACTION` mặc định SKIP; với `CONTENT=DATA_ONLY` mặc định APPEND.
+- `NETWORK_LINK` khi import cho phép không cần dump file.
+- `EXIT_CLIENT` thoát client nhưng job vẫn chạy; `KILL_JOB` hủy job và xóa master table.
+- Transportable tablespace: tablespace phải READ ONLY khi export; Data Pump chỉ export metadata.
+- SQL*Loader direct path: ghi trên HWM, tắt CHECK/FK và INSERT trigger trong khi nạp, khóa bảng.
+- Bad file chứa hàng lỗi; discard file chứa hàng không thỏa điều kiện WHEN.
+- External table chỉ đọc, không index; ORACLE_DATAPUMP dùng được để unload bằng CTAS.
+
+## Khác biệt 12c → 19c
+
+- 12c: `TRANSFORM=DISABLE_ARCHIVE_LOGGING`, `VIEWS_AS_TABLES`, `LOGTIME`, full transportable export/import, SQL*Loader express mode.
+- 12.2: external table phân vùng; cập nhật tham số external table ngay trong truy vấn (`EXTERNAL MODIFY`).
+- 18c: inline external table (định nghĩa external table ngay trong câu SELECT, không cần CREATE TABLE).
+- 19c: Data Pump cho phép dùng **cả INCLUDE và EXCLUDE** trong cùng một lệnh; tham số `TTS_CLOSURE_CHECK` cho transportable tablespace (có chế độ thử không cần đặt read only). Cần kiểm tra chi tiết trong Utilities 19c trước khi dùng production.
+
+## Tự kiểm tra
+
+1. Bạn chạy `expdp hr DUMPFILE=hr.dmp` từ laptop kết nối tới server ở xa. File hr.dmp nằm ở đâu?
+2. Job export đang chạy bị dừng bằng `STOP_JOB`. Làm sao chạy tiếp, và thông tin nào giúp Data Pump biết đã làm tới đâu?
+3. Bạn cần sao chép schema SALES từ PDB1 sang PDB2 mà không có chỗ chứa dump file. Dùng tham số nào?
+4. Nạp file CSV 50 triệu hàng vào bảng có foreign key bằng SQL*Loader direct path. Điều gì xảy ra với foreign key?
+5. So sánh external table ORACLE_LOADER và ORACLE_DATAPUMP về khả năng ghi.
+
+<details>
+<summary>Đáp án</summary>
+
+1. Trên server database, trong thư mục mà directory mặc định `DATA_PUMP_DIR` trỏ tới (vì không chỉ định DIRECTORY).
+2. `expdp user ATTACH=<tên job>` rồi `START_JOB` (và `CONTINUE_CLIENT` để xem log). Master table lưu trạng thái tiến độ.
+3. `impdp ... NETWORK_LINK=<db link tới PDB1> SCHEMAS=sales` chạy trên PDB2.
+4. Foreign key (và CHECK) bị tạm tắt trong khi nạp và bật lại khi kết thúc; nếu dữ liệu vi phạm, constraint có thể ở trạng thái không được validate, cần kiểm tra và xử lý.
+5. ORACLE_LOADER chỉ đọc file text, không ghi. ORACLE_DATAPUMP ghi được (một lần, khi `CREATE TABLE ... AS SELECT`) rồi đọc; không DML sau đó.
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-16-data-movement/](/labs/lab-16-data-movement/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=data-movement](/luyen-thi/?exam=1z0-082&topic=data-movement)
+- Utilities 19c (Data Pump, SQL*Loader, External Tables): [docs.oracle.com/en/database/oracle/oracle-database/19/sutil/](https://docs.oracle.com/en/database/oracle/oracle-database/19/sutil/)
+- Administrator's Guide 19c, "Managing External Tables": [docs.oracle.com/en/database/oracle/oracle-database/19/admin/](https://docs.oracle.com/en/database/oracle/oracle-database/19/admin/)

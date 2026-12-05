@@ -1,0 +1,223 @@
+---
+title: "Lab 02 · Khám phá kiến trúc Oracle Database"
+description: Quan sát instance, SGA/PGA, background process, file vật lý và CDB/PDB trên môi trường 19c thật. Khoảng 45 phút.
+sidebar:
+  order: 2
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~45 phút · **Bài học:** [/lessons/oca/01-kien-truc/](/lessons/oca/01-kien-truc/) · **Chủ đề thi:** 1Z0-082 – Understanding Oracle Database Architecture
+
+## Mục tiêu
+
+- Phân biệt **instance** (bộ nhớ + process) và **database** (tập file trên đĩa).
+- Liệt kê các vùng của SGA và kích thước hiện tại.
+- Nhận diện background process bắt buộc (PMON, SMON, DBWn, LGWR, CKPT…) ở cả mức hệ điều hành và mức data dictionary.
+- Tìm control file, data file, online redo log, tempfile và phân biệt file của CDB$ROOT, PDB$SEED, ORCLPDB1.
+- Trả lời bộ câu hỏi ôn tập kiến trúc (thay cho bài điền khuyết Practice 2-1 của Activity Guide 12c).
+
+## Chuẩn bị
+
+- Oracle Database 19c, CDB `ORCLCDB`, PDB `ORCLPDB1`, đăng nhập Linux bằng user `oracle`.
+- Activity Guide 12c dùng database non-CDB tên `orcl`; trong lab này mọi truy vấn chạy ở `CDB$ROOT` trừ khi ghi chú khác.
+- Không thay đổi gì trên database, lab chỉ đọc.
+
+```bash
+$ . oraenv
+ORACLE_SID = [oracle] ? ORCLCDB
+$ sqlplus / as sysdba
+```
+
+## Các bước
+
+<Steps>
+
+1. **Xem thông tin instance và database**
+
+   ```sql
+   SQL> SELECT instance_name, host_name, version_full, status, database_status FROM v$instance;
+   SQL> SELECT name, cdb, open_mode, log_mode, database_role FROM v$database;
+   ```
+
+   Kết quả mong đợi (rút gọn):
+
+   ```text
+   INSTANCE_NAME    VERSION_FULL   STATUS   DATABASE_STATUS
+   ---------------- -------------- -------- ---------------
+   ORCLCDB          19.x.0.0.0     OPEN     ACTIVE
+
+   NAME      CDB OPEN_MODE   LOG_MODE     DATABASE_ROLE
+   --------- --- ----------- ------------ -------------
+   ORCLCDB   YES READ WRITE  NOARCHIVELOG PRIMARY
+   ```
+
+   Kiểm tra: cột `CDB` = `YES` xác nhận đây là container database. `LOG_MODE` có thể là `ARCHIVELOG` nếu bạn đã làm Lab 13.
+
+2. **Xem các container**
+
+   ```sql
+   SQL> SHOW CON_NAME
+   SQL> SELECT con_id, name, open_mode FROM v$containers ORDER BY con_id;
+   ```
+
+   ```text
+   CON_ID NAME       OPEN_MODE
+   ------ ---------- ----------
+        1 CDB$ROOT   READ WRITE
+        2 PDB$SEED   READ ONLY
+        3 ORCLPDB1   READ WRITE
+   ```
+
+   Kiểm tra: một instance phục vụ cả ba container. Đây là điểm khác lớn nhất so với `orcl` non-CDB trong Activity Guide.
+
+3. **Các vùng nhớ của SGA**
+
+   ```sql
+   SQL> SHOW SGA
+   SQL> COL name FORMAT a35
+   SQL> SELECT name, ROUND(bytes/1024/1024) mb, resizeable FROM v$sgainfo ORDER BY bytes DESC;
+   SQL> SELECT component, ROUND(current_size/1024/1024) mb
+          FROM v$sga_dynamic_components WHERE current_size > 0;
+   ```
+
+   Kết quả mong đợi: thấy `Buffer Cache Size`, `Shared Pool Size`, `Large Pool Size`, `Java Pool Size`, `Streams Pool Size`, `Redo Buffers`, `Fixed SGA Size`. Con số phụ thuộc RAM của máy lab.
+
+   Kiểm tra: tổng các thành phần xấp xỉ `Total System Global Area` của lệnh `SHOW SGA`.
+
+4. **PGA và tham số bộ nhớ**
+
+   ```sql
+   SQL> SHOW PARAMETER memory_target
+   SQL> SHOW PARAMETER sga_target
+   SQL> SHOW PARAMETER pga_aggregate
+   SQL> SELECT name, ROUND(value/1024/1024) mb FROM v$pgastat
+          WHERE name IN ('aggregate PGA target parameter','total PGA allocated','maximum PGA allocated');
+   ```
+
+   Kiểm tra: nếu `memory_target` = 0 và `sga_target` khác 0, database đang dùng **ASMM** (mặc định của DBCA 19c khi RAM lớn). Ghi lại để so sánh ở Lab 18.
+
+5. **Background process ở mức hệ điều hành**
+
+   ```bash
+   SQL> host ps -ef | grep ora_ | grep ORCLCDB | grep -v grep | awk '{print $8}' | sort
+   ```
+
+   ```text
+   ora_ckpt_ORCLCDB
+   ora_dbw0_ORCLCDB
+   ora_lgwr_ORCLCDB
+   ora_mmon_ORCLCDB
+   ora_pmon_ORCLCDB
+   ora_reco_ORCLCDB
+   ora_smon_ORCLCDB
+   ...
+   ```
+
+   Kiểm tra: mỗi background process là một process Linux tên `ora_<tên>_<SID>`. Nếu database chưa ở ARCHIVELOG sẽ không có `ora_arc0`.
+
+6. **Background process trong data dictionary**
+
+   ```sql
+   SQL> SELECT name, description FROM v$bgprocess WHERE paddr <> '00' ORDER BY name;
+   SQL> SELECT pname, spid FROM v$process WHERE pname IS NOT NULL ORDER BY pname;
+   ```
+
+   Kiểm tra: `SPID` của `PMON` trong `v$process` trùng PID của `ora_pmon_ORCLCDB` ở bước 5.
+
+7. **Server process và session của chính bạn**
+
+   ```sql
+   SQL> SELECT s.sid, s.serial#, s.username, s.program, p.spid, s.server
+          FROM v$session s JOIN v$process p ON p.addr = s.paddr
+         WHERE s.sid = SYS_CONTEXT('USERENV','SID');
+   ```
+
+   Kiểm tra: `SERVER` = `DEDICATED`; mở terminal khác, chạy `ps -ef | grep <SPID>` sẽ thấy process `oracleORCLCDB (DESCRIPTION=(LOCAL=YES)...)` – đó là server process phục vụ session của bạn.
+
+8. **File vật lý: control file, redo log, data file, tempfile**
+
+   ```sql
+   SQL> SELECT name FROM v$controlfile;
+   SQL> SELECT group#, member FROM v$logfile ORDER BY group#;
+   SQL> COL file_name FORMAT a60
+   SQL> SELECT con_id, file#, name FROM v$datafile ORDER BY con_id, file#;
+   SQL> SELECT con_id, name FROM v$tempfile;
+   SQL> SHOW PARAMETER spfile
+   ```
+
+   Kiểm tra: control file và redo log **chỉ có ở mức CDB** (con_id 0), không thuộc PDB nào. Data file thì chia theo `CON_ID` 1, 2, 3. Ghi lại thư mục chứa data file của ORCLPDB1 (ví dụ `/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/`) – các lab sau sẽ dùng.
+
+9. **Cấu trúc logic: tablespace → segment → extent → block**
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> SELECT tablespace_name, block_size, extent_management, segment_space_management, contents
+          FROM dba_tablespaces;
+   SQL> SELECT segment_name, segment_type, extents, blocks, bytes
+          FROM dba_segments WHERE owner = 'SYSTEM' AND ROWNUM <= 5;
+   SQL> ALTER SESSION SET CONTAINER = CDB$ROOT;
+   ```
+
+   Kiểm tra: mỗi PDB có SYSTEM, SYSAUX, UNDOTBS1 (local undo, mặc định từ 12.2), TEMP, USERS riêng.
+
+10. **Alert log và ADR**
+
+    ```sql
+    SQL> SELECT name, value FROM v$diag_info WHERE name IN ('ADR Home','Diag Trace');
+    ```
+
+    Kiểm tra: alert log nằm trong `Diag Trace`, tên `alert_ORCLCDB.log`. Lab 04 sẽ đọc file này.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+Điền bảng sau từ kết quả của bạn rồi đối chiếu với bạn học hoặc với bài học:
+
+| Mục | Giá trị trên máy bạn |
+|---|---|
+| Kích thước SGA | |
+| Chế độ quản lý bộ nhớ (AMM/ASMM/manual) | |
+| Số control file | |
+| Số redo log group và member mỗi group | |
+| Thư mục data file của ORCLPDB1 | |
+| Có process ARCn không | |
+
+### Câu hỏi ôn tập (thay cho Practice 2-1)
+
+1. Hai thành phần chính của một hệ thống Oracle Database là gì?
+2. Instance gồm những gì?
+3. Session là kết nối giữa hai process nào?
+4. Kể tên các vùng chính trong SGA.
+5. Process nào ghi dirty buffer xuống data file? Process nào ghi redo entry xuống online redo log?
+6. Ba loại file chính của database là gì? Kể thêm các file quan trọng khác.
+7. Process nào sao chép online redo log ra archive destination?
+8. Vùng nhớ nào chứa dữ liệu và thông tin điều khiển riêng cho một server process?
+9. LGWR ghi khi nào?
+10. Đúng hay sai: checkpoint được ghi vào header của log file.
+
+<details>
+<summary>Đáp án gợi ý</summary>
+
+1. Instance và database.
+2. Vùng nhớ dùng chung (SGA) và các background process.
+3. User (client) process và server process.
+4. Database buffer cache, shared pool, redo log buffer, large pool, Java pool, Streams pool, fixed SGA (19c có thêm In-Memory area nếu bật).
+5. DBWn ghi dirty buffer; LGWR ghi redo.
+6. Control file, data file, online redo log. Khác: parameter file (spfile/pfile), password file, archived redo log, backup file, alert log và trace file.
+7. ARCn.
+8. PGA.
+9. Khi user commit, khi redo log buffer đầy một phần ba, trước khi DBWn ghi dirty buffer tương ứng (write-ahead), và định kỳ mỗi 3 giây.
+10. Sai một phần: thông tin checkpoint được ghi vào **header data file** và **control file**, không phải log file.
+
+</details>
+
+## Dọn dẹp
+
+Lab chỉ đọc nên không cần dọn dẹp. Thoát SQL*Plus bằng `exit`.
+
+## Câu hỏi suy ngẫm
+
+- Vì sao control file và redo log không thuộc về PDB nào? Điều đó ảnh hưởng gì khi unplug một PDB?
+- Nếu bạn kill process `ora_pmon_ORCLCDB` bằng `kill -9`, chuyện gì xảy ra với instance? (Không thử trên máy thật.)
+- Khi nào nên chọn AMM thay cho ASMM? Tại sao Linux HugePages không dùng được với AMM?

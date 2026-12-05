@@ -1,0 +1,269 @@
+---
+title: "Lab 14 · Thực hiện backup với RMAN"
+description: Backup control file ra trace, backup toàn bộ CDB và riêng PDB, incremental level 0/1, image copy, block change tracking, nén, multisection, duplexed, archival backup, validate và report. Khoảng 90 phút (chia 2 buổi).
+sidebar:
+  order: 14
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~90 phút, nên chia hai buổi (Ngày 17: bước 1–8, Ngày 18: bước 9–14) · **Bài học:** [/lessons/ocp/03-thuc-hien-backup/](/lessons/ocp/03-thuc-hien-backup/) · **Chủ đề thi:** 1Z0-083 – Performing Backups, Using Advanced Backup Options
+
+## Mục tiêu
+
+- Backup control file ra trace và hiểu autobackup control file + spfile.
+- Backup toàn bộ CDB kèm archived log làm nền incremental (level 0), rồi level 1.
+- Backup riêng một PDB, một tablespace.
+- Dùng image copy, block change tracking, backup nén, multisection, duplexed và archival backup.
+- Kiểm tra backup bằng `VALIDATE`, `LIST`, `REPORT`, `CROSSCHECK`, `DELETE OBSOLETE` và theo dõi tiến độ.
+
+## Chuẩn bị
+
+- Đã hoàn thành [Lab 13](/labs/lab-13-br-config/): CDB ở ARCHIVELOG, FRA 8 GB, RMAN retention 7 ngày.
+- Activity Guide (Practice 14-1 đến 14-3) dùng Cloud Control (Backup to Trace, Backup Settings, Schedule Backup). Lab này chạy trực tiếp lệnh RMAN mà Cloud Control sinh ra; tham khảo thêm script `14.BR_Backup.sql` trong tài liệu gốc.
+- Tạo thư mục backup ngoài FRA cho một số bài: `mkdir -p /u01/app/oracle/backup`.
+
+## Các bước
+
+<Steps>
+
+1. **Backup control file ra trace (Practice 14-1)**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> ALTER DATABASE BACKUP CONTROLFILE TO TRACE AS '/tmp/ctl_trace_lab14.sql';
+   SQL> ALTER DATABASE BACKUP CONTROLFILE TO TRACE;
+   SQL> exit
+   $ grep -n "CREATE CONTROLFILE" /tmp/ctl_trace_lab14.sql | head -2
+   $ grep -n "Backup controlfile written to trace file" $ORACLE_BASE/diag/rdbms/orclcdb/ORCLCDB/trace/alert_ORCLCDB.log | tail -1
+   ```
+
+   Kiểm tra: file chứa hai phiên bản `CREATE CONTROLFILE ... NORESETLOGS` và `... RESETLOGS`. Lệnh không có `AS` ghi vào trace file mà alert log chỉ ra.
+
+2. **Autobackup control file và spfile (Practice 14-2)**
+
+   ```text
+   $ rman target /
+   RMAN> SHOW CONTROLFILE AUTOBACKUP;
+   CONFIGURE CONTROLFILE AUTOBACKUP ON;
+   RMAN> SHOW CONTROLFILE AUTOBACKUP FORMAT;
+   ```
+
+   Kiểm tra: ON (mặc định 19c). Mỗi lần backup hoặc thay đổi cấu trúc (thêm data file, tablespace…), RMAN tự backup control file + spfile vào FRA thư mục `autobackup`.
+
+3. **Backup toàn bộ CDB làm nền incremental (Practice 14-3)**
+
+   Cloud Control sinh script tương đương:
+
+   ```text
+   RMAN> BACKUP INCREMENTAL LEVEL 0 DATABASE TAG 'LAB14_L0'
+         PLUS ARCHIVELOG DELETE INPUT;
+   ```
+
+   Kết quả mong đợi (rút gọn):
+
+   ```text
+   Starting backup at ...
+   channel ORA_DISK_1: starting archived log backup set
+   ...
+   channel ORA_DISK_1: starting compressed incremental level 0 datafile backup set
+   input datafile file number=00001 name=/u01/.../system01.dbf
+   ...
+   Finished backup at ...
+   Starting Control File and SPFILE Autobackup at ...
+   ```
+
+   Kiểm tra: backup gồm data file của CDB$ROOT, PDB$SEED và ORCLPDB1; cuối cùng là autobackup. `DELETE INPUT` xóa archived log sau khi đã backup (tương ứng tùy chọn "Delete all archived logs from disk" trong guide).
+
+4. **Liệt kê và kiểm tra backup**
+
+   ```text
+   RMAN> LIST BACKUP SUMMARY;
+   RMAN> LIST BACKUP OF DATABASE TAG 'LAB14_L0';
+   RMAN> REPORT NEED BACKUP;
+   RMAN> RESTORE DATABASE VALIDATE;
+   ```
+
+   Kiểm tra: `REPORT NEED BACKUP` không liệt kê file nào; `RESTORE ... VALIDATE` đọc backup piece và báo không lỗi mà không ghi đè gì.
+
+5. **Backup riêng PDB và tablespace**
+
+   ```text
+   RMAN> BACKUP PLUGGABLE DATABASE orclpdb1 TAG 'LAB14_PDB';
+   RMAN> BACKUP TABLESPACE orclpdb1:users TAG 'LAB14_TBS';
+   RMAN> LIST BACKUP OF PLUGGABLE DATABASE orclpdb1;
+   ```
+
+   Kiểm tra: cú pháp `pdb:tablespace` khi kết nối CDB$ROOT. Có thể kết nối thẳng PDB bằng `rman target sys@localhost:1521/orclpdb1` rồi `BACKUP DATABASE;` – nhưng khi đó không backup được archived log (thuộc CDB).
+
+6. **Tạo thay đổi rồi backup incremental level 1**
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE TABLE bk_demo AS SELECT * FROM dba_objects;
+   SQL> exit
+   ```
+
+   ```text
+   $ rman target /
+   RMAN> BACKUP INCREMENTAL LEVEL 1 DATABASE TAG 'LAB14_L1';
+   RMAN> LIST BACKUP SUMMARY;
+   ```
+
+   Kiểm tra: backup level 1 (differential mặc định) nhỏ hơn hẳn level 0. Thêm `CUMULATIVE` để backup mọi thay đổi kể từ level 0 gần nhất.
+
+7. **Block change tracking**
+
+   ```sql
+   SQL> ALTER DATABASE ENABLE BLOCK CHANGE TRACKING USING FILE '/u01/app/oracle/oradata/ORCLCDB/bct.chg';
+   SQL> SELECT status, filename, bytes/1024/1024 mb FROM v$block_change_tracking;
+   ```
+
+   Kiểm tra: `STATUS` = `ENABLED`, có process CTWR. Sau level 0 kế tiếp, level 1 chỉ đọc block đã đổi thay vì quét toàn bộ file. So sánh bằng:
+
+   ```sql
+   SQL> SELECT file#, incremental_level, used_change_tracking, datafile_blocks, blocks_read
+          FROM v$backup_datafile WHERE incremental_level IS NOT NULL ORDER BY completion_time DESC FETCH FIRST 6 ROWS ONLY;
+   ```
+
+8. **Image copy và incrementally updated backup**
+
+   ```text
+   RMAN> BACKUP AS COPY TABLESPACE orclpdb1:users TAG 'LAB14_COPY';
+   RMAN> LIST COPY OF TABLESPACE orclpdb1:users;
+   RMAN> RUN {
+           RECOVER COPY OF DATABASE WITH TAG 'LAB14_MERGE';
+           BACKUP INCREMENTAL LEVEL 1 FOR RECOVER OF COPY WITH TAG 'LAB14_MERGE' DATABASE;
+         }
+   ```
+
+   Kiểm tra: lần chạy đầu khối RUN tạo image copy level 0; mỗi lần chạy sau, incremental được "trộn" vào copy – chiến lược Oracle khuyến nghị cho FRA. Image copy có thể dùng ngay bằng `SWITCH` (Lab 15).
+
+9. **Backup nén và các thuật toán**
+
+   ```text
+   RMAN> SELECT algorithm_name, is_default FROM v$rman_compression_algorithm;
+   RMAN> BACKUP AS COMPRESSED BACKUPSET TABLESPACE orclpdb1:sysaux TAG 'LAB14_COMP';
+   RMAN> LIST BACKUP OF TABLESPACE orclpdb1:sysaux SUMMARY;
+   ```
+
+   Kiểm tra: mặc định `BASIC` không cần license riêng; `LOW`, `MEDIUM`, `HIGH` thuộc Advanced Compression Option. RMAN 12c+ chạy được câu SQL trực tiếp không cần từ khóa `SQL`.
+
+10. **Multisection backup**
+
+    ```text
+    RMAN> BACKUP SECTION SIZE 200M DATAFILE 1 TAG 'LAB14_MS';
+    RMAN> LIST BACKUP TAG 'LAB14_MS';
+    ```
+
+    Kiểm tra: một data file được chia thành nhiều backup piece (`Piece Number`), mỗi channel xử lý một section song song.
+
+11. **Duplexed backup (nhiều bản)**
+
+    ```text
+    RMAN> BACKUP COPIES 2 TABLESPACE orclpdb1:users
+          FORMAT '/u01/app/oracle/backup/%U', '/tmp/%U' TAG 'LAB14_DUP';
+    RMAN> LIST BACKUP TAG 'LAB14_DUP';
+    ```
+
+    Kiểm tra: mỗi backup piece có `Copy #1` và `Copy #2` ở hai đích. Duplexing không áp dụng cho image copy và không ghi được vào FRA.
+
+12. **Archival backup (KEEP)**
+
+    ```text
+    RMAN> BACKUP DATABASE FORMAT '/u01/app/oracle/backup/arch_%U'
+          TAG 'LAB14_KEEP' KEEP UNTIL TIME 'SYSDATE+365' RESTORE POINT lab14_rp;
+    RMAN> LIST BACKUP TAG 'LAB14_KEEP';
+    RMAN> REPORT OBSOLETE;
+    ```
+
+    Kiểm tra: backup KEEP nằm ngoài FRA, có đủ archived log để nhất quán, và **không** bị coi là obsolete theo retention policy. `KEEP FOREVER` cần recovery catalog.
+
+13. **Validate, crosscheck, xóa obsolete**
+
+    ```text
+    RMAN> BACKUP VALIDATE CHECK LOGICAL DATABASE;
+    RMAN> SELECT * FROM v$database_block_corruption;
+    RMAN> CROSSCHECK BACKUP;
+    RMAN> CROSSCHECK ARCHIVELOG ALL;
+    RMAN> REPORT OBSOLETE;
+    RMAN> DELETE NOPROMPT OBSOLETE;
+    ```
+
+    Kiểm tra: `V$DATABASE_BLOCK_CORRUPTION` trống. Crosscheck đánh dấu `EXPIRED` cho piece bị xóa ngoài RMAN.
+
+14. **Theo dõi job và tự động hóa**
+
+    ```sql
+    SQL> SELECT session_key, input_type, status, TO_CHAR(start_time,'DD/MM HH24:MI') started,
+                input_bytes_display, output_bytes_display, time_taken_display,
+                ROUND(compression_ratio,2) ratio
+           FROM v$rman_backup_job_details ORDER BY start_time DESC FETCH FIRST 10 ROWS ONLY;
+    -- Trong lúc backup chạy, ở session khác:
+    SQL> SELECT sid, serial#, opname, ROUND(sofar/totalwork*100,1) pct
+           FROM v$session_longops
+          WHERE opname LIKE 'RMAN%' AND opname NOT LIKE '%aggregate%' AND totalwork > 0 AND sofar <> totalwork;
+    ```
+
+    Mẫu script lịch backup (dựa trên `14.BR_Backup.sql`, viết lại cho 19c), file `/home/oracle/rman/level0.rcv`:
+
+    ```text
+    RUN {
+      CROSSCHECK BACKUP;
+      DELETE NOPROMPT EXPIRED BACKUP;
+      BACKUP AS COMPRESSED BACKUPSET INCREMENTAL LEVEL 0 DATABASE TAG 'WEEKLY_L0';
+      BACKUP AS COMPRESSED BACKUPSET ARCHIVELOG ALL NOT BACKED UP 1 TIMES TAG 'ARCH';
+      DELETE NOPROMPT ARCHIVELOG ALL BACKED UP 1 TIMES TO DEVICE TYPE DISK COMPLETED BEFORE 'SYSDATE-1';
+      DELETE NOPROMPT OBSOLETE;
+    }
+    ```
+
+    Chạy bằng `rman target / cmdfile=/home/oracle/rman/level0.rcv log=/home/oracle/rman/level0.log`. Crontab ví dụ: level 0 Chủ nhật, level 1 các ngày còn lại:
+
+    ```text
+    0 1 * * 0   /home/oracle/rman/run_level0.sh
+    0 1 * * 1-6 /home/oracle/rman/run_level1.sh
+    ```
+
+    Lưu ý: script gốc dùng `run_backup_level1.sh` cho cả Chủ nhật – lỗi đánh máy, ngày Chủ nhật phải là level 0.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```text
+RMAN> LIST BACKUP SUMMARY;
+RMAN> REPORT NEED BACKUP;
+RMAN> LIST RESTORE POINT ALL;
+```
+
+Có backup level 0, level 1, PDB, image copy, KEEP; `REPORT NEED BACKUP` trống.
+
+## Dọn dẹp
+
+<Aside type="caution">
+Giữ ít nhất một backup level 0 hợp lệ của toàn CDB: Lab 15 cần nó để restore. Chỉ xóa các backup thử nghiệm.
+</Aside>
+
+```text
+RMAN> DELETE NOPROMPT BACKUP TAG 'LAB14_DUP';
+RMAN> DELETE NOPROMPT BACKUP TAG 'LAB14_MS';
+RMAN> CHANGE BACKUP TAG 'LAB14_KEEP' NOKEEP;
+RMAN> DELETE NOPROMPT BACKUP TAG 'LAB14_KEEP';
+RMAN> DROP RESTORE POINT lab14_rp;
+```
+
+```sql
+SQL> ALTER DATABASE DISABLE BLOCK CHANGE TRACKING;     -- hoặc giữ lại nếu muốn
+$ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+SQL> DROP TABLE bk_demo PURGE;
+```
+
+```bash
+$ rm -f /tmp/ctl_trace_lab14.sql
+```
+
+## Câu hỏi suy ngẫm
+
+- Backup set và image copy khác nhau thế nào về dung lượng, tốc độ restore, khả năng nén?
+- Vì sao backup online (database đang mở) bắt buộc ARCHIVELOG?
+- Khi nào multisection có lợi hơn tăng parallelism thông thường?

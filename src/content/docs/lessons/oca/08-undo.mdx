@@ -1,0 +1,209 @@
+---
+title: "Ngày 8 · Undo"
+description: Hiểu undo dùng để làm gì, cách Oracle quản lý undo tự động, cấu hình undo retention, xử lý ORA-01555 và dùng temporary undo.
+sidebar:
+  order: 8
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Nêu được bốn mục đích của undo data và phân biệt undo với redo.
+- Mô tả các trạng thái extent undo (active, unexpired, expired) và cách Oracle tái sử dụng.
+- Cấu hình `UNDO_RETENTION`, `RETENTION GUARANTEE`, kích thước undo tablespace.
+- Chẩn đoán ORA-01555 và ORA-30036.
+- Biết temporary undo và local undo trong CDB.
+
+## Khái niệm chính
+
+### Undo data là gì
+
+**Undo data** là bản ghi giá trị cũ của dữ liệu trước khi bị thay đổi, đủ để đảo ngược thay đổi. Mỗi transaction được gán vào một **undo segment**; undo segment nằm trong **undo tablespace**.
+
+Undo được dùng để:
+
+1. **Rollback** transaction (lệnh `ROLLBACK`, hoặc lỗi statement-level).
+2. **Read consistency**: câu truy vấn thấy dữ liệu nhất quán tại thời điểm bắt đầu, không thấy thay đổi chưa commit của người khác.
+3. **Transaction recovery**: sau instance crash, rollback các transaction chưa commit (phần rollback của instance recovery).
+4. **Flashback**: Flashback Query, Flashback Version Query, Flashback Transaction Query, Flashback Table (Ngày 20).
+
+Lượng undo phụ thuộc thao tác: INSERT sinh ít undo (chỉ cần rowid để xóa), DELETE sinh nhiều nhất (phải lưu cả hàng), UPDATE lưu giá trị cũ của các cột bị sửa.
+
+### Undo khác redo
+
+| | Undo | Redo |
+|---|---|---|
+| Ghi lại | Cách **đảo ngược** thay đổi | Cách **làm lại** thay đổi |
+| Dùng cho | Rollback, read consistency, flashback | Roll forward khi recovery |
+| Lưu ở | Undo segment trong undo tablespace | Redo log buffer → online redo log → archived log |
+| Bảo vệ khỏi | Dữ liệu không nhất quán | Mất dữ liệu khi lỗi instance/media |
+
+Thay đổi trên undo block cũng được ghi redo, nên undo được bảo vệ khi instance crash.
+
+### Read consistency hoạt động thế nào
+
+Khi một truy vấn bắt đầu, Oracle ghi nhận SCN tại thời điểm đó. Nếu gặp block đã bị thay đổi sau SCN này (hoặc có thay đổi chưa commit), Oracle dùng undo để dựng lại một bản sao block (**consistent read clone**) như ở thời điểm truy vấn bắt đầu. Vì vậy **người đọc không chặn người ghi và người ghi không chặn người đọc**.
+
+### Automatic Undo Management
+
+Từ 11g, `UNDO_MANAGEMENT = AUTO` là mặc định: Oracle tự tạo, mở rộng, thu nhỏ, gán undo segment. DBA chỉ cần:
+
+- `UNDO_TABLESPACE`: undo tablespace instance đang dùng (mỗi instance dùng một undo tablespace tại một thời điểm).
+- `UNDO_RETENTION`: thời gian tối thiểu (giây) mong muốn giữ undo đã commit, mặc định **900**.
+
+### Trạng thái undo extent
+
+| Trạng thái | Ý nghĩa | Có bị ghi đè không |
+|---|---|---|
+| **Active** | Thuộc transaction chưa kết thúc | Không bao giờ |
+| **Unexpired** | Đã commit nhưng chưa quá thời gian retention | Có thể, nếu thiếu chỗ và không có retention guarantee |
+| **Expired** | Đã commit và quá retention | Có, được ưu tiên tái sử dụng |
+
+Khi transaction cần thêm undo, Oracle lần lượt: dùng extent trống, mở rộng datafile nếu autoextend, dùng extent expired, rồi (nếu không có guarantee) lấy extent unexpired.
+
+### Undo retention tự điều chỉnh
+
+- Undo tablespace **autoextend**: Oracle điều chỉnh retention ít nhất bằng thời gian của truy vấn dài nhất đang chạy (và không thấp hơn `UNDO_RETENTION`), mở rộng file nếu cần.
+- Undo tablespace **kích thước cố định**: Oracle bỏ qua `UNDO_RETENTION` (trừ khi bật guarantee) và đặt retention lớn nhất có thể theo dung lượng hiện có.
+- Giá trị retention thực tế: cột `TUNED_UNDORETENTION` của `V$UNDOSTAT`.
+
+### RETENTION GUARANTEE
+
+```sql title="Bảo đảm retention"
+ALTER TABLESPACE undotbs1 RETENTION GUARANTEE;
+ALTER TABLESPACE undotbs1 RETENTION NOGUARANTEE;   -- mặc định
+SELECT tablespace_name, retention FROM dba_tablespaces WHERE contents = 'UNDO';
+```
+
+Với guarantee, undo unexpired **không bao giờ** bị ghi đè. Hệ quả: nếu hết chỗ, **DML mới bị lỗi** (ORA-30036) thay vì truy vấn dài bị ORA-01555. Chỉ bật khi Flashback/truy vấn dài quan trọng hơn DML.
+
+### Hai lỗi kinh điển
+
+| Lỗi | Nguyên nhân | Cách xử lý |
+|---|---|---|
+| **ORA-01555: snapshot too old** | Truy vấn cần undo cũ để dựng read consistency nhưng undo đó đã bị ghi đè | Tăng kích thước undo tablespace, tăng `UNDO_RETENTION`, cân nhắc `RETENTION GUARANTEE`, tối ưu truy vấn dài |
+| **ORA-30036: unable to extend segment in undo tablespace** | Không còn chỗ cho undo của transaction (active không bao giờ bị ghi đè) | Thêm/mở rộng datafile, bật autoextend, chia nhỏ transaction |
+
+### Kích thước undo tablespace
+
+Công thức ước tính:
+
+```text
+Undo cần (bytes) = UNDO_RETENTION (giây) × số undo block sinh ra mỗi giây × DB_BLOCK_SIZE
+```
+
+Số undo block mỗi giây lấy từ `V$UNDOSTAT` (cột `UNDOBLKS` theo khoảng 10 phút) ở giờ cao điểm. **Undo Advisor** (EM hoặc `DBMS_UNDO_ADV`) tính kích thước cần thiết cho một mức retention mong muốn.
+
+### Chuyển undo tablespace
+
+```sql title="Đổi undo tablespace"
+CREATE UNDO TABLESPACE undotbs2 DATAFILE '/u01/oradata/ORCL/undotbs2_01.dbf' SIZE 2G AUTOEXTEND ON;
+ALTER SYSTEM SET undo_tablespace = undotbs2 SCOPE=BOTH;
+-- undotbs1 chuyển sang PENDING OFFLINE cho tới khi các transaction cũ kết thúc
+DROP TABLESPACE undotbs1 INCLUDING CONTENTS AND DATAFILES;   -- khi không còn active undo
+```
+
+Không thể tạo bảng trong undo tablespace. Undo tablespace đang được dùng không drop được.
+
+### Temporary undo
+
+**Global temporary table** (GTT) không sinh redo cho dữ liệu, nhưng undo của nó vẫn nằm trong undo tablespace và undo đó lại sinh redo. Từ 12c, đặt `TEMP_UNDO_ENABLED = TRUE` thì undo của temporary object được lưu trong **temporary tablespace**:
+
+- Giảm lượng undo trong undo tablespace và giảm redo.
+- Cho phép DML trên GTT ở **Active Data Guard standby** (read-only); trên standby, temporary undo được bật tự động.
+- Mặc định FALSE trên primary; đổi ở mức session hoặc system, có hiệu lực cho session trước khi dùng temporary object lần đầu.
+- Theo dõi bằng `V$TEMPUNDOSTAT`.
+
+```sql
+ALTER SESSION SET temp_undo_enabled = TRUE;
+```
+
+### Undo trong CDB
+
+- **Shared undo** (12.1): một undo tablespace ở CDB$ROOT dùng chung cho mọi PDB.
+- **Local undo** (12.2+, mặc định với DBCA): mỗi PDB có undo tablespace riêng. Cần cho hot clone, PDB relocate, flashback PDB hiệu quả.
+
+```sql title="Kiểm tra và đổi chế độ undo"
+SELECT property_name, property_value FROM database_properties WHERE property_name = 'LOCAL_UNDO_ENABLED';
+-- Chuyển sang local undo: CDB phải ở UPGRADE mode
+-- STARTUP UPGRADE; ALTER DATABASE LOCAL UNDO ON; SHUTDOWN IMMEDIATE; STARTUP;
+```
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Tham số undo | `SHOW PARAMETER undo` |
+| Thống kê theo khoảng 10 phút | `V$UNDOSTAT` (`UNDOBLKS`, `MAXQUERYLEN`, `TUNED_UNDORETENTION`, `SSOLDERRCNT`, `NOSPACEERRCNT`) |
+| Trạng thái extent | `DBA_UNDO_EXTENTS` (`STATUS`: ACTIVE, UNEXPIRED, EXPIRED) |
+| Transaction đang chạy và undo đang dùng | `V$TRANSACTION` (`USED_UBLK`, `USED_UREC`) nối `V$SESSION` qua `TADDR` |
+| Undo segment | `DBA_ROLLBACK_SEGS`, `V$ROLLSTAT` |
+| Retention guarantee | `DBA_TABLESPACES.RETENTION` |
+| Temporary undo | `V$TEMPUNDOSTAT` |
+
+```sql title="Phân bố trạng thái undo"
+SQL> SELECT status, ROUND(SUM(bytes)/1024/1024) mb FROM dba_undo_extents GROUP BY status;
+
+STATUS         MB
+---------- ------
+ACTIVE          8
+EXPIRED       146
+UNEXPIRED      61
+
+SQL> SELECT TO_CHAR(begin_time,'HH24:MI') t, undoblks, maxquerylen, tuned_undoretention, ssolderrcnt
+  2  FROM v$undostat WHERE ROWNUM <= 3;
+
+T     UNDOBLKS MAXQUERYLEN TUNED_UNDORETENTION SSOLDERRCNT
+----- -------- ----------- ------------------- -----------
+10:40      912         641                1534           0
+10:30     2043        1210                2101           0
+10:20      388         320                 900           0
+```
+
+`SSOLDERRCNT` > 0 nghĩa là đã có ORA-01555 trong khoảng đó; `NOSPACEERRCNT` > 0 là có lỗi thiếu không gian undo.
+
+## Điểm hay ra thi
+
+- Undo phục vụ rollback, read consistency, transaction recovery và flashback; redo phục vụ roll forward.
+- Active undo không bao giờ bị ghi đè; unexpired có thể bị ghi đè nếu không có guarantee.
+- `UNDO_RETENTION` mặc định 900 giây, là mức tối thiểu mong muốn, chỉ được bảo đảm khi `RETENTION GUARANTEE`.
+- Guarantee ưu tiên truy vấn/flashback: DML có thể lỗi khi thiếu chỗ.
+- Undo tablespace cố định kích thước: Oracle tự tune retention theo dung lượng, bỏ qua `UNDO_RETENTION`.
+- ORA-01555 là lỗi của **truy vấn**; ORA-30036 là lỗi của **DML**.
+- `TEMP_UNDO_ENABLED` lưu undo của temporary table trong temporary tablespace, giảm redo; mặc định FALSE.
+- Đổi `UNDO_TABLESPACE` khi đang chạy được; undo cũ ở trạng thái PENDING OFFLINE tới khi transaction cũ xong.
+- Undo cũng được bảo vệ bởi redo.
+
+## Khác biệt 12c → 19c
+
+- 12.1: temporary undo (`TEMP_UNDO_ENABLED`); CDB chỉ có shared undo.
+- 12.2: local undo cho PDB, mặc định khi tạo CDB bằng DBCA.
+- 19c không đổi cơ chế undo so với 12.2.
+
+## Tự kiểm tra
+
+1. Một báo cáo chạy 40 phút lỗi ORA-01555, `UNDO_RETENTION = 900`, undo tablespace autoextend nhưng đã chạm MAXSIZE. Đề xuất hai cách xử lý.
+2. Sau khi bật `RETENTION GUARANTEE`, người dùng phản ánh batch DML bị lỗi. Giải thích.
+3. Thao tác nào trong INSERT, UPDATE, DELETE sinh nhiều undo nhất? Vì sao?
+4. Vì sao bật temporary undo lại giảm lượng redo khi ứng dụng dùng nhiều global temporary table?
+5. Bạn chạy `ALTER SYSTEM SET undo_tablespace = undotbs2` trong khi có transaction đang mở trên undotbs1. Transaction đó bị ảnh hưởng gì?
+
+<details>
+<summary>Đáp án</summary>
+
+1. Tăng MAXSIZE/thêm datafile cho undo tablespace; tăng `UNDO_RETENTION` lên lớn hơn thời gian báo cáo (ví dụ 3000 giây); cân nhắc guarantee; tối ưu hoặc chạy báo cáo vào giờ ít DML.
+2. Với guarantee, undo unexpired không bị ghi đè; khi hết chỗ, transaction mới không lấy được không gian undo nên lỗi ORA-30036.
+3. DELETE, vì undo phải lưu toàn bộ hàng bị xóa để có thể chèn lại khi rollback.
+4. Undo của GTT ghi vào temporary tablespace, mà thay đổi trong temporary tablespace không sinh redo; trước đây undo nằm trong undo tablespace nên phải sinh redo cho undo.
+5. Không bị ảnh hưởng; transaction tiếp tục dùng undotbs1 tới khi kết thúc. Transaction mới dùng undotbs2. undotbs1 ở trạng thái pending offline.
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-09-undo/](/labs/lab-09-undo/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=undo](/luyen-thi/?exam=1z0-082&topic=undo)
+- Administrator's Guide 19c, "Managing Undo": [docs.oracle.com/en/database/oracle/oracle-database/19/admin/](https://docs.oracle.com/en/database/oracle/oracle-database/19/admin/)
+- Database Concepts 19c, "Data Concurrency and Consistency": [docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/](https://docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/)

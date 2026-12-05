@@ -1,0 +1,272 @@
+---
+title: "Lab 08 · Quản lý không gian: cảnh báo ngưỡng, Segment Advisor, shrink"
+description: Đặt ngưỡng cảnh báo tablespace, làm đầy tablespace để sinh alert, chạy Segment Advisor bằng PL/SQL và thu hồi chỗ bằng SHRINK SPACE. Khoảng 75 phút.
+sidebar:
+  order: 8
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~75 phút (có thời gian chờ alert) · **Bài học:** [/lessons/oca/07-quan-ly-khong-gian/](/lessons/oca/07-quan-ly-khong-gian/) · **Chủ đề thi:** 1Z0-082 – Managing Space
+
+## Mục tiêu
+
+- Dùng `DBMS_SERVER_ALERT.SET_THRESHOLD` để đặt ngưỡng mặc định và ngưỡng riêng cho một tablespace.
+- Quan sát `DBA_THRESHOLDS`, `DBA_OUTSTANDING_ALERTS`, `DBA_ALERT_HISTORY`.
+- Chạy Segment Advisor thủ công bằng `DBMS_ADVISOR` và đọc khuyến nghị.
+- Thu hồi không gian bằng `ALTER TABLE ... SHRINK SPACE`.
+- Làm quen resumable space allocation và deferred segment creation.
+
+## Chuẩn bị
+
+- DBA1 ([Lab 03](/labs/lab-03-cong-cu/)) và schema HR trong ORCLPDB1.
+- Activity Guide dùng script `seg_advsr_setup.sh` chạy dưới SYS, có đổi `disk_asynch_io` và restart database. Lab này **không** restart: bảng được tạo trong schema DBA1 (segment của SYS không shrink được).
+- Guide chạy Segment Advisor và shrink qua Cloud Control; ở đây làm bằng PL/SQL.
+- Đường dẫn data file: thay `/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/` bằng thư mục thật của bạn.
+
+```bash
+$ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+```
+
+## Các bước
+
+<Steps>
+
+1. **Đặt lại ngưỡng mặc định toàn database**
+
+   ```sql
+   SQL> EXEC DBMS_SERVER_ALERT.SET_THRESHOLD( -
+          dbms_server_alert.tablespace_pct_full, -
+          NULL, NULL, NULL, NULL, 1, 1, NULL, -
+          dbms_server_alert.object_type_tablespace, NULL);
+   SQL> SELECT warning_value, critical_value FROM dba_thresholds
+         WHERE metrics_name = 'Tablespace Space Usage' AND object_name IS NULL;
+   ```
+
+   ```text
+   WARNING_VALUE CRITICAL_VALUE
+   ------------- --------------
+   85            97
+   ```
+
+   Kiểm tra: truyền NULL cho giá trị ngưỡng nghĩa là quay về mặc định 85/97.
+
+2. **Tạo tablespace TBSALERT 120 MB, không autoextend**
+
+   ```sql
+   SQL> CREATE TABLESPACE tbsalert
+          DATAFILE '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/tbsalert.dbf' SIZE 120M REUSE
+          LOGGING EXTENT MANAGEMENT LOCAL SEGMENT SPACE MANAGEMENT AUTO;
+   SQL> SELECT autoextensible FROM dba_data_files WHERE tablespace_name = 'TBSALERT';
+   AUT
+   ---
+   NO
+   SQL> ALTER USER dba1 QUOTA UNLIMITED ON tbsalert;
+   ```
+
+3. **Đặt ngưỡng riêng cho TBSALERT: 55% / 70%**
+
+   ```sql
+   SQL> EXEC DBMS_SERVER_ALERT.SET_THRESHOLD( -
+          dbms_server_alert.tablespace_pct_full, -
+          dbms_server_alert.operator_ge, '55', -
+          dbms_server_alert.operator_ge, '70', -
+          1, 1, NULL, -
+          dbms_server_alert.object_type_tablespace, 'TBSALERT');
+   SQL> SELECT warning_value, critical_value FROM dba_thresholds
+         WHERE metrics_name = 'Tablespace Space Usage' AND object_name = 'TBSALERT';
+   ```
+
+   ```text
+   WARNING_VALUE CRITICAL_VALUE
+   ------------- --------------
+   55            70
+   ```
+
+   Tương đương `ALTER TABLESPACE` trong Cloud Control → tab Thresholds. Lịch sử thay đổi:
+
+   ```sql
+   SQL> SELECT reason, resolution FROM dba_alert_history WHERE object_name = 'TBSALERT';
+   ```
+
+4. **Nạp dữ liệu để đạt mức cảnh báo**
+
+   Phần SQL của `seg_advsr_setup.sh`, chạy với DBA1:
+
+   ```sql
+   SQL> BEGIN
+          FOR i IN 1..5 LOOP
+            EXECUTE IMMEDIATE 'CREATE TABLE employees' || i ||
+              ' TABLESPACE tbsalert AS SELECT * FROM hr.employees';
+            EXECUTE IMMEDIATE 'ALTER TABLE employees' || i || ' ENABLE ROW MOVEMENT';
+          END LOOP;
+        END;
+        /
+   SQL> BEGIN
+          FOR i IN 1..10 LOOP
+            INSERT INTO employees1 SELECT * FROM employees1;
+            INSERT INTO employees2 SELECT * FROM employees2;
+            INSERT INTO employees3 SELECT * FROM employees3;
+            INSERT INTO employees4 SELECT * FROM employees4;
+            INSERT INTO employees5 SELECT * FROM employees5;
+            COMMIT;
+          END LOOP;
+        END;
+        /
+   SQL> INSERT INTO employees1 SELECT * FROM employees1;
+   SQL> INSERT INTO employees2 SELECT * FROM employees2;
+   SQL> INSERT INTO employees3 SELECT * FROM employees3;
+   SQL> COMMIT;
+   ```
+
+   Kiểm tra mức đầy:
+
+   ```sql
+   SQL> SELECT ROUND(SUM(bytes)*100/125829120) pct FROM dba_extents WHERE tablespace_name = 'TBSALERT';
+   ```
+
+   Kết quả mong đợi khoảng 55–60%. Nếu thấp hơn 55, nhân đôi thêm `employees4`.
+
+5. **Chờ alert mức WARNING**
+
+   MMON kiểm tra tablespace khoảng 10 phút một lần. Lặp lại truy vấn sau vài phút:
+
+   ```sql
+   SQL> SELECT reason, message_level FROM dba_outstanding_alerts WHERE object_name = 'TBSALERT';
+   ```
+
+   ```text
+   REASON                                     MESSAGE_LEVEL
+   ------------------------------------------ -------------
+   Tablespace [TBSALERT] is [60 percent] full             5
+   ```
+
+   Kiểm tra: `MESSAGE_LEVEL` 5 là warning. "no rows selected" nghĩa là chưa tới chu kỳ kiểm tra, chờ thêm.
+
+6. **Đẩy lên mức CRITICAL**
+
+   ```sql
+   SQL> INSERT INTO employees4 SELECT * FROM employees4;
+   SQL> COMMIT;
+   SQL> INSERT INTO employees5 SELECT * FROM employees5;
+   SQL> COMMIT;
+   SQL> SELECT ROUND(SUM(bytes)*100/125829120) pct FROM dba_extents WHERE tablespace_name = 'TBSALERT';
+   ```
+
+   Sau vài phút:
+
+   ```text
+   REASON                                     MESSAGE_LEVEL
+   ------------------------------------------ -------------
+   Tablespace [TBSALERT] is [75 percent] full             1
+   ```
+
+   Kiểm tra: `MESSAGE_LEVEL` 1 là critical. Alert log cũng có thể ghi nhận nếu bạn cấu hình notification.
+
+7. **Xóa dữ liệu – nhưng không gian chưa được trả lại**
+
+   ```sql
+   SQL> DELETE employees1;
+   SQL> COMMIT;
+   SQL> DELETE employees2;
+   SQL> COMMIT;
+   SQL> DELETE employees3;
+   SQL> COMMIT;
+   SQL> SELECT ROUND(SUM(bytes)*100/125829120) pct FROM dba_extents WHERE tablespace_name = 'TBSALERT';
+   ```
+
+   Kiểm tra: phần trăm **không giảm**. DELETE không hạ high water mark và không trả extent.
+
+8. **Chạy Segment Advisor thủ công**
+
+   ```sql
+   SQL> DECLARE
+          l_obj NUMBER;
+        BEGIN
+          DBMS_ADVISOR.CREATE_TASK(advisor_name => 'Segment Advisor', task_name => 'SEGADV_TBSALERT');
+          DBMS_ADVISOR.CREATE_OBJECT(task_name => 'SEGADV_TBSALERT', object_type => 'TABLESPACE',
+                                     attr1 => 'TBSALERT', attr2 => NULL, attr3 => NULL,
+                                     attr4 => NULL, attr5 => NULL, object_id => l_obj);
+          DBMS_ADVISOR.SET_TASK_PARAMETER('SEGADV_TBSALERT', 'RECOMMEND_ALL', 'TRUE');
+          DBMS_ADVISOR.EXECUTE_TASK('SEGADV_TBSALERT');
+        END;
+        /
+   SQL> SELECT status FROM dba_advisor_tasks WHERE task_name = 'SEGADV_TBSALERT';
+   ```
+
+   Đọc khuyến nghị:
+
+   ```sql
+   SQL> COL segment_name FORMAT a12
+   SQL> COL c1 FORMAT a60
+   SQL> SELECT segment_name, ROUND(reclaimable_space/1024/1024,1) reclaim_mb, c1
+          FROM TABLE(DBMS_SPACE.ASA_RECOMMENDATIONS('TRUE', 'TRUE', 'FALSE'))
+         WHERE tablespace_name = 'TBSALERT';
+   ```
+
+   Kết quả mong đợi: ba dòng EMPLOYEES1/2/3, cột `C1` gợi ý `alter table "DBA1"."EMPLOYEES1" shrink space`.
+
+9. **Thực hiện shrink**
+
+   ```sql
+   SQL> ALTER TABLE employees1 SHRINK SPACE;
+   SQL> ALTER TABLE employees2 SHRINK SPACE;
+   SQL> ALTER TABLE employees3 SHRINK SPACE;
+   SQL> SELECT ROUND(SUM(bytes)*100/125829120) pct FROM dba_extents WHERE tablespace_name = 'TBSALERT';
+   ```
+
+   Kiểm tra: phần trăm giảm xuống dưới 55%. Sau một chu kỳ MMON, `DBA_OUTSTANDING_ALERTS` không còn dòng TBSALERT và `DBA_ALERT_HISTORY` có dòng `cleared`.
+
+   `SHRINK SPACE COMPACT` chỉ dồn dòng, chưa hạ HWM – hữu ích khi muốn chia việc ra hai lần để tránh khóa lúc cao điểm. Shrink cần `ROW MOVEMENT` và segment nằm trong tablespace ASSM.
+
+10. **(Mở rộng) Deferred segment creation và resumable**
+
+    ```sql
+    SQL> SHOW PARAMETER deferred_segment_creation
+    SQL> CREATE TABLE lazy_t (id NUMBER) TABLESPACE tbsalert;
+    SQL> SELECT segment_created FROM user_tables WHERE table_name = 'LAZY_T';   -- NO
+    SQL> SELECT COUNT(*) FROM user_segments WHERE segment_name = 'LAZY_T';     -- 0
+    SQL> INSERT INTO lazy_t VALUES (1);
+    SQL> COMMIT;
+    SQL> SELECT segment_created FROM user_tables WHERE table_name = 'LAZY_T';   -- YES
+    ```
+
+    Resumable: thay vì lỗi ngay khi hết chỗ, session tạm dừng chờ DBA xử lý.
+
+    ```sql
+    SQL> ALTER SESSION ENABLE RESUMABLE TIMEOUT 300 NAME 'lab08';
+    -- Ở session khác (DBA1): SELECT name, status, error_msg FROM dba_resumable;
+    ```
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SELECT object_name, reason, resolution FROM dba_alert_history
+      WHERE object_name = 'TBSALERT' ORDER BY creation_time;
+```
+
+Có các dòng tương ứng với lúc cập nhật ngưỡng, lúc warning/critical và lúc `cleared`.
+
+## Dọn dẹp
+
+<Aside type="caution">
+Bước dọn dẹp xóa tablespace kèm data file. Kiểm tra kỹ tên trước khi chạy.
+</Aside>
+
+```sql
+SQL> EXEC DBMS_SERVER_ALERT.SET_THRESHOLD( -
+       dbms_server_alert.tablespace_pct_full, NULL, NULL, NULL, NULL, 1, 1, NULL, -
+       dbms_server_alert.object_type_tablespace, 'TBSALERT');
+SQL> SELECT COUNT(*) FROM dba_thresholds WHERE object_name = 'TBSALERT';   -- 0
+SQL> EXEC DBMS_ADVISOR.DELETE_TASK('SEGADV_TBSALERT');
+SQL> DROP TABLESPACE tbsalert INCLUDING CONTENTS AND DATAFILES;
+```
+
+Guide dùng ID số `9000` và object type `5` khi reset; đó chính là giá trị của `tablespace_pct_full` và `object_type_tablespace`.
+
+## Câu hỏi suy ngẫm
+
+- Vì sao alert tablespace là **stateful** (nằm trong `DBA_OUTSTANDING_ALERTS` đến khi hết điều kiện), còn alert như "snapshot too old" là stateless?
+- Shrink khác `ALTER TABLE ... MOVE` ở điểm nào về index, khóa và dung lượng tạm?
+- Automatic Segment Advisor chạy ở đâu trong maintenance window? Xem bằng `DBA_AUTOTASK_CLIENT`.

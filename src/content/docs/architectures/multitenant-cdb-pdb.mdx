@@ -1,0 +1,158 @@
+---
+title: Multitenant CDB/PDB
+description: Kiến trúc container database 19c gồm CDB root, seed, PDB, application container; cách tạo CDB, quản lý PDB, kiểm tra và lỗi thường gặp.
+sidebar:
+  order: 2
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+## Định nghĩa và khi nào dùng
+
+**Multitenant** là kiến trúc trong đó một **container database (CDB)** chứa nhiều **pluggable database (PDB)**. Mọi PDB dùng chung một instance (SGA, background process) và chung redo/undo cấp CDB (undo có thể local từng PDB), nhưng mỗi PDB có data dictionary, user, tablespace và service riêng. Với ứng dụng, một PDB trông như một database độc lập.
+
+Dùng khi:
+- Hợp nhất nhiều database nhỏ lên một máy chủ để giảm bộ nhớ và số process.
+- Vá/nâng cấp nhanh: unplug PDB từ CDB cũ, plug vào CDB đã vá.
+- Tạo môi trường test nhanh bằng clone, refreshable clone, snapshot.
+- Bắt buộc về lâu dài: non-CDB bị deprecated từ 12.2 và không còn từ 21c.
+
+License 19c: tối đa 3 PDB do người dùng tạo trên mỗi CDB mà không cần Multitenant option (EE và SE2).
+
+## Thành phần
+
+| Container | CON_ID | Vai trò |
+| --- | --- | --- |
+| `CDB$ROOT` | 1 | Chứa metadata Oracle, common user/role, quản lý toàn CDB |
+| `PDB$SEED` | 2 | Mẫu read-only để tạo PDB mới |
+| PDB người dùng | 3+ | Dữ liệu ứng dụng |
+| Application root (tùy chọn) | 3+ | Chứa metadata/dữ liệu ứng dụng dùng chung cho các application PDB |
+
+| Thuộc về CDB (dùng chung) | Thuộc về từng PDB |
+| --- | --- |
+| Instance, SGA, background process | Tablespace `SYSTEM`, `SYSAUX`, `USERS` riêng |
+| Control file, online redo, archived log | Datafile, tempfile riêng |
+| Undo (nếu shared undo) | Undo tablespace riêng (local undo, mặc định 19c) |
+| Spfile (tham số PDB lưu trong dictionary) | Local user, role, service mặc định |
+| Character set của CDB (12.2+: CDB AL32UTF8 có thể nhận PDB plug vào với charset khác) | Điểm phục hồi riêng (flashback PDB, PDB PITR) |
+
+## Sơ đồ
+
+```text
+  +---------------- CDB instance (SGA + background processes) ----------------+
+  |                                                                           |
+  |  CDB$ROOT (CON_ID 1)   PDB$SEED (2)    PDB1 (3)      PDB2 (4)    PDB3 (5)  |
+  |  SYSTEM SYSAUX         SYSTEM SYSAUX   SYSTEM SYSAUX SYSTEM ...  ...       |
+  |  UNDO TEMP             (read only)     UNDO TEMP     UNDO TEMP             |
+  |  common users C##*                     USERS APP     USERS                 |
+  +---------------------------------------------------------------------------+
+        |  control files  |  online redo logs (chung)  |  archived logs / FRA
+        v
+   Listener: service ORCL (root), pdb1, pdb2, app_svc ...
+```
+
+## Yêu cầu phần cứng và OS
+
+Giống [single instance](/architectures/single-instance/), cộng thêm:
+- RAM: CDB rỗng cần khoảng 1,5-2 GB SGA; mỗi PDB tăng nhu cầu shared pool và buffer cache theo tải. Lab 3 PDB: 6-8 GB RAM.
+- Đĩa: mỗi PDB rỗng khoảng 1 GB (SYSTEM, SYSAUX, UNDO).
+- `processes`: một CDB thay cho nhiều DB nên tăng `processes` và `sessions` tương ứng.
+
+## Các bước tạo CDB và PDB
+
+<Steps>
+
+1. **Cài phần mềm DB** như [single instance](/architectures/single-instance/) (bước 1-5).
+
+2. **Tạo CDB bằng DBCA silent.** Đặt OMF để PDB mới tự có đường dẫn file.
+
+   ```bash
+   dbca -silent -createDatabase -templateName General_Purpose.dbc \
+     -gdbName CDB1 -sid CDB1 \
+     -createAsContainerDatabase true -numberOfPDBs 2 -pdbName PDB \
+     -useLocalUndoForPDBs true \
+     -sysPassword 'Str0ng#Pass' -systemPassword 'Str0ng#Pass' -pdbAdminPassword 'Str0ng#Pass' \
+     -characterSet AL32UTF8 -storageType FS -datafileDestination /u02/oradata \
+     -useOMF true -recoveryAreaDestination /u03/fra -recoveryAreaSize 20480 \
+     -enableArchive true -memoryMgmtType AUTO_SGA -totalMemory 6144 -emConfiguration NONE
+   ```
+
+   Với `-numberOfPDBs 2 -pdbName PDB`, DBCA tạo `PDB1` và `PDB2`.
+
+3. **Thêm PDB sau này** bằng DBCA hoặc SQL.
+
+   ```bash
+   dbca -silent -createPluggableDatabase -sourceDB CDB1 -pdbName PDB3 \
+     -pdbAdminPassword 'Str0ng#Pass' -createPDBFrom DEFAULT
+   ```
+
+   ```sql
+   CREATE PLUGGABLE DATABASE pdb3 ADMIN USER pdbadmin IDENTIFIED BY "Str0ng#Pass";
+   ALTER PLUGGABLE DATABASE pdb3 OPEN;
+   ALTER PLUGGABLE DATABASE pdb3 SAVE STATE;
+   ```
+
+4. **Tạo service ứng dụng cho từng PDB** thay vì dùng service mặc định.
+
+   ```sql
+   ALTER SESSION SET CONTAINER = pdb1;
+   EXEC DBMS_SERVICE.CREATE_SERVICE('app1_svc', 'app1_svc');
+   EXEC DBMS_SERVICE.START_SERVICE('app1_svc');
+   ```
+
+5. **Giới hạn tài nguyên** để PDB không chiếm hết của nhau (trong PDB).
+
+   ```sql
+   ALTER SYSTEM SET sga_target = 2G;
+   ALTER SYSTEM SET cpu_count = 2;
+   ALTER PLUGGABLE DATABASE STORAGE (MAXSIZE 50G);
+   ```
+
+</Steps>
+
+<Aside type="tip">
+Muốn tạo PDB bằng SQL mà không ghi `FILE_NAME_CONVERT`, đặt `db_create_file_dest` (OMF) ở root trước.
+</Aside>
+
+## Application container (tóm tắt)
+
+Application root chứa một "ứng dụng" (bảng, code dùng chung) có phiên bản; các application PDB bên dưới đồng bộ khi ứng dụng được nâng cấp (`ALTER PLUGGABLE DATABASE APPLICATION app1 SYNC`). Phù hợp mô hình SaaS mỗi khách hàng một PDB. Ít gặp trong vận hành thông thường nhưng có trong đề thi 1Z0-083.
+
+## Kiểm tra sau cài đặt
+
+```sql
+SELECT name, cdb, con_id FROM v$database;                     -- CDB = YES
+SHOW PDBS
+SELECT property_name, property_value FROM database_properties
+WHERE  property_name = 'LOCAL_UNDO_ENABLED';                  -- TRUE
+SELECT con_id, name, open_mode, restricted FROM v$pdbs;
+SELECT con_name, state FROM dba_pdb_saved_states;
+SELECT name, pdb FROM v$services ORDER BY pdb;
+SELECT con_id, tablespace_name FROM cdb_tablespaces ORDER BY con_id;
+```
+
+## Lỗi thường gặp
+
+| Lỗi | Nguyên nhân | Cách xử lý |
+| --- | --- | --- |
+| `ORA-65096: invalid common user or role name` | Tạo user ở root mà không có tiền tố `C##` | Chuyển vào PDB để tạo local user, hoặc dùng `C##` |
+| `ORA-65016: FILE_NAME_CONVERT must be specified` | Không có OMF khi tạo PDB | Đặt `db_create_file_dest` hoặc thêm `FILE_NAME_CONVERT` |
+| PDB mở ở `RESTRICTED` sau plug/patch | Vi phạm plug-in | Đọc `PDB_PLUG_IN_VIOLATIONS`, chạy `datapatch` |
+| `ORA-65011: Pluggable database does not exist` | Sai tên hoặc đang ở PDB khác | `SHOW CON_NAME`, `SHOW PDBS` |
+| `ORA-12514` khi kết nối PDB | PDB chưa mở nên service chưa đăng ký | `ALTER PLUGGABLE DATABASE ... OPEN`, `SAVE STATE` |
+| Lỗi khi tạo PDB thứ 4 | Đã đặt `max_pdbs = 3` để tránh vượt license | Đúng như mong muốn; cần Multitenant option nếu muốn nhiều hơn |
+
+## Lệnh vận hành
+
+| Việc | Lệnh |
+| --- | --- |
+| Mở/đóng PDB | `ALTER PLUGGABLE DATABASE ALL OPEN;` |
+| Chuyển container | `ALTER SESSION SET CONTAINER = pdb1;` |
+| Clone, unplug/plug | [Sổ tay Multitenant](/commands/multitenant-pdb/) |
+| Backup PDB | `RMAN> BACKUP PLUGGABLE DATABASE pdb1;` |
+| Giới hạn số PDB | `ALTER SYSTEM SET max_pdbs = 3;` (ở root) |
+
+## Tham khảo
+
+- [Multitenant Administrator's Guide 19c](https://docs.oracle.com/en/database/oracle/oracle-database/19/multi/)
+- Bài học: [Multitenant](/lessons/ocp/06-multitenant/)

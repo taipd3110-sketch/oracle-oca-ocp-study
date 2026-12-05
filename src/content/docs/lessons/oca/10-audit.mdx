@@ -1,0 +1,237 @@
+---
+title: "Ngày 10 · Audit"
+description: Cấu hình unified auditing bằng audit policy, phân quyền AUDIT_ADMIN/AUDIT_VIEWER, dùng fine-grained auditing và quản lý audit trail.
+sidebar:
+  order: 10
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## Mục tiêu
+
+Sau bài này bạn:
+
+- Giải thích unified auditing, mixed mode và pure unified mode.
+- Tạo, bật, tắt, sửa unified audit policy với điều kiện và phạm vi user.
+- Biết các policy có sẵn và các hoạt động luôn được audit bắt buộc.
+- Dùng fine-grained auditing (`DBMS_FGA`) để audit theo giá trị dữ liệu.
+- Xem và dọn dẹp audit trail bằng `DBMS_AUDIT_MGMT`.
+
+## Khái niệm chính
+
+### Vì sao cần audit
+
+**Auditing** là ghi lại hành động của người dùng trên database để phát hiện truy cập trái phép, đáp ứng yêu cầu tuân thủ (PCI DSS, SOX…) và điều tra sự cố. Audit tốn tài nguyên và sinh dữ liệu lớn, nên chỉ audit những gì thật sự cần.
+
+### Unified auditing
+
+Từ 12c, **unified auditing** gom mọi nguồn audit (audit chuẩn, FGA, RMAN, Data Pump, SQL*Loader direct path, Data Vault, Label Security, Real Application Security…) vào **một audit trail duy nhất**:
+
+- Dữ liệu lưu trong bảng nội bộ thuộc schema **AUDSYS**, mặc định trong tablespace SYSAUX.
+- Xem qua view **`UNIFIED_AUDIT_TRAIL`**.
+- Audit trail được bảo vệ: không ai sửa/xóa trực tiếp được, kể cả SYS; chỉ dọn bằng `DBMS_AUDIT_MGMT`, và thao tác này cũng bị audit.
+
+Hai chế độ:
+
+| Chế độ | Mô tả |
+|---|---|
+| **Mixed mode** (mặc định sau khi cài) | Unified auditing hoạt động cùng audit truyền thống (`AUDIT_TRAIL`, lệnh `AUDIT` kiểu cũ). Policy `ORA_SECURECONFIG` (và `ORA_LOGON_FAILURES` với database mới) được bật sẵn |
+| **Pure unified** | Chỉ unified auditing; tham số audit truyền thống bị bỏ qua. Bật bằng cách relink binary (`make -f ins_rdbms.mk uniaud_on ioracle`) khi database tắt |
+
+```sql title="Đang ở pure unified hay mixed?"
+SELECT value FROM v$option WHERE parameter = 'Unified Auditing';
+-- TRUE: pure unified; FALSE: mixed mode
+```
+
+### Audit policy
+
+**Unified audit policy** là tập điều kiện audit đặt tên. Quy trình: **CREATE AUDIT POLICY** (định nghĩa) → **AUDIT POLICY** (bật, cho ai) → **NOAUDIT POLICY** (tắt) → **DROP AUDIT POLICY**.
+
+Một policy có thể audit:
+
+- **System privilege** được dùng: `PRIVILEGES CREATE ANY TABLE, DROP ANY TABLE`.
+- **Action**: mức hệ thống (`ACTIONS CREATE TABLE, ALTER USER, LOGON`) hoặc trên đối tượng (`ACTIONS SELECT, UPDATE ON hr.employees`). `ACTIONS ALL ON hr.employees` audit mọi thao tác trên đối tượng.
+- **Role**: mọi system privilege trong role (`ROLES dba`).
+- Thành phần khác: `ACTIONS COMPONENT = DATAPUMP EXPORT`, `ACTIONS COMPONENT = DIRECT_LOAD LOAD`…
+
+```sql title="Tạo và bật audit policy"
+-- 1. Audit truy cập bảng lương ngoài giờ hành chính, trừ user ứng dụng
+CREATE AUDIT POLICY pol_salary_access
+  ACTIONS SELECT, UPDATE ON hr.employees
+  WHEN 'TO_NUMBER(TO_CHAR(SYSDATE, ''HH24'')) NOT BETWEEN 8 AND 17'
+  EVALUATE PER SESSION;
+
+AUDIT POLICY pol_salary_access EXCEPT hr_app;
+
+-- 2. Audit việc dùng quyền mạnh, chỉ khi thất bại
+CREATE AUDIT POLICY pol_any_priv PRIVILEGES DROP ANY TABLE, ALTER SYSTEM;
+AUDIT POLICY pol_any_priv WHENEVER NOT SUCCESSFUL;
+
+-- 3. Audit cho mọi user được cấp role DBA (12.2+)
+CREATE AUDIT POLICY pol_dba_ddl ACTIONS CREATE USER, DROP USER, ALTER USER;
+AUDIT POLICY pol_dba_ddl BY USERS WITH GRANTED ROLES dba;
+
+-- 4. Audit Data Pump export
+CREATE AUDIT POLICY pol_expdp ACTIONS COMPONENT = DATAPUMP EXPORT;
+AUDIT POLICY pol_expdp;
+
+-- Sửa, tắt, xóa
+ALTER AUDIT POLICY pol_any_priv ADD PRIVILEGES CREATE ANY PROCEDURE;
+NOAUDIT POLICY pol_salary_access;
+DROP AUDIT POLICY pol_salary_access;   -- phải NOAUDIT trước
+```
+
+Các tùy chọn quan trọng:
+
+- `BY user1, user2`: chỉ audit các user này. `EXCEPT user1`: audit mọi user trừ các user này. Không dùng chung BY và EXCEPT trong một lệnh.
+- `WHENEVER SUCCESSFUL` / `WHENEVER NOT SUCCESSFUL`: chỉ audit khi thành công/thất bại; mặc định là cả hai.
+- `WHEN 'điều kiện' EVALUATE PER STATEMENT | SESSION | INSTANCE`: điều kiện đánh giá mỗi câu lệnh, một lần mỗi session, hoặc một lần mỗi instance. Điều kiện thường dùng `SYS_CONTEXT('USERENV', ...)`.
+- `CONTAINER = ALL` (tạo ở root, áp dụng mọi PDB) hoặc `CONTAINER = CURRENT`.
+- `ONLY TOPLEVEL` (19c): chỉ audit câu lệnh cấp cao nhất do user gõ, không audit câu SQL chạy bên trong PL/SQL.
+- Policy có hiệu lực cho **session mới**; session đang mở không bị ảnh hưởng (với policy audit theo đối tượng, có hiệu lực ngay).
+
+### Policy có sẵn
+
+| Policy | Nội dung | Bật sẵn |
+|---|---|---|
+| `ORA_SECURECONFIG` | Các thao tác nhạy cảm theo cấu hình bảo mật khuyến nghị (ALTER SYSTEM, CREATE USER, GRANT…) | Có |
+| `ORA_LOGON_FAILURES` | Đăng nhập thất bại | Có (database tạo mới từ 12.2) |
+| `ORA_ACCOUNT_MGMT` | Quản lý user, role, quyền | Không |
+| `ORA_DATABASE_PARAMETER` | Thay đổi tham số | Không |
+| `ORA_CIS_RECOMMENDATIONS` | Theo khuyến nghị CIS | Không |
+
+### Audit bắt buộc
+
+Một số hoạt động **luôn được audit** dù không có policy nào: tạo/sửa/xóa audit policy, `AUDIT`/`NOAUDIT`, thực thi `DBMS_FGA` và `DBMS_AUDIT_MGMT`, `ALTER TABLE` trên bảng audit của AUDSYS, thay đổi cấu hình audit. Ngoài ra, hoạt động của user quản trị (SYS, SYSDBA, SYSOPER…) trước khi database mở (startup, shutdown) được ghi vào file hệ điều hành; khi database mở, có thể audit SYS bằng policy như user khác.
+
+### Phân quyền audit
+
+| Role | Được làm |
+|---|---|
+| **AUDIT_ADMIN** | Tạo/sửa/bật/tắt policy, cấu hình FGA, quản lý audit trail (`DBMS_AUDIT_MGMT`), xem audit data |
+| **AUDIT_VIEWER** | Chỉ xem audit data (`UNIFIED_AUDIT_TRAIL`) |
+
+Tách vai trò (separation of duties): người quản trị database thường không nên là người xem/xóa audit.
+
+### Fine-grained auditing (FGA)
+
+**FGA** audit dựa trên **giá trị dữ liệu và cột** được truy cập, ví dụ chỉ ghi khi ai đó đọc cột SALARY của nhân viên có lương trên 10.000.
+
+```sql title="FGA policy"
+BEGIN
+  dbms_fga.add_policy(
+    object_schema   => 'HR',
+    object_name     => 'EMPLOYEES',
+    policy_name     => 'FGA_HIGH_SALARY',
+    audit_condition => 'SALARY > 10000',
+    audit_column    => 'SALARY',
+    statement_types => 'SELECT,UPDATE',
+    enable          => TRUE);
+END;
+/
+-- Trong unified auditing, bản ghi FGA nằm trong UNIFIED_AUDIT_TRAIL (cột FGA_POLICY_NAME)
+EXEC dbms_fga.disable_policy('HR','EMPLOYEES','FGA_HIGH_SALARY');
+EXEC dbms_fga.drop_policy('HR','EMPLOYEES','FGA_HIGH_SALARY');
+```
+
+Có thể chỉ định `handler_module` để gọi một procedure (ví dụ gửi cảnh báo) khi điều kiện xảy ra. Cần quyền `EXECUTE ON DBMS_FGA` (có trong role AUDIT_ADMIN).
+
+### Quản lý audit trail
+
+Audit trail tăng liên tục; cần lưu trữ và dọn định kỳ bằng `DBMS_AUDIT_MGMT`:
+
+```sql title="Dọn audit trail"
+-- Đánh dấu mốc đã lưu trữ
+BEGIN
+  dbms_audit_mgmt.set_last_archive_timestamp(
+    audit_trail_type  => dbms_audit_mgmt.audit_trail_unified,
+    last_archive_time => SYSTIMESTAMP - INTERVAL '90' DAY);
+END;
+/
+-- Xóa các bản ghi cũ hơn mốc
+BEGIN
+  dbms_audit_mgmt.clean_audit_trail(
+    audit_trail_type        => dbms_audit_mgmt.audit_trail_unified,
+    use_last_arch_timestamp => TRUE);
+END;
+/
+-- Chuyển audit trail sang tablespace riêng
+EXEC dbms_audit_mgmt.set_audit_trail_location(dbms_audit_mgmt.audit_trail_unified, 'AUDIT_TBS');
+```
+
+Có thể tạo job dọn tự động bằng `DBMS_AUDIT_MGMT.CREATE_PURGE_JOB`. Nếu không ghi được vào bảng (ví dụ database đang read only hoặc tablespace đầy), bản ghi được ghi tạm ra file OS (spillover) trong thư mục `audit` và có thể nạp lại bằng `DBMS_AUDIT_MGMT.LOAD_UNIFIED_AUDIT_FILES`.
+
+<Aside type="note" title="Audit truyền thống">
+Trong 19c, audit truyền thống (tham số `AUDIT_TRAIL`, lệnh `AUDIT SELECT TABLE BY hr`, view `DBA_AUDIT_TRAIL`, `DBA_FGA_AUDIT_TRAIL`) vẫn hoạt động ở mixed mode. Oracle khuyến nghị chuyển sang unified auditing; audit truyền thống bị deprecated từ 21c. `AUDIT_SYS_OPERATIONS` (mặc định TRUE) ghi hoạt động của SYS ra file OS trong audit truyền thống.
+</Aside>
+
+## Lệnh và view thường dùng
+
+| Mục đích | Lệnh/View |
+|---|---|
+| Audit data | `UNIFIED_AUDIT_TRAIL` (`EVENT_TIMESTAMP`, `DBUSERNAME`, `ACTION_NAME`, `OBJECT_SCHEMA`, `OBJECT_NAME`, `SQL_TEXT`, `UNIFIED_AUDIT_POLICIES`, `RETURN_CODE`) |
+| Định nghĩa policy | `AUDIT_UNIFIED_POLICIES` |
+| Policy đang bật và cho ai | `AUDIT_UNIFIED_ENABLED_POLICIES` |
+| Ngữ cảnh ứng dụng được audit | `AUDIT_UNIFIED_CONTEXTS` |
+| Cấu hình quản lý trail | `DBA_AUDIT_MGMT_CONFIG_PARAMS`, `DBA_AUDIT_MGMT_LAST_ARCH_TS` |
+| FGA policy | `DBA_AUDIT_POLICIES` |
+| Chế độ unified | `V$OPTION` (`PARAMETER = 'Unified Auditing'`) |
+
+```sql title="Xem audit gần đây"
+SQL> SELECT event_timestamp, dbusername, action_name, object_name, unified_audit_policies, return_code
+  2  FROM unified_audit_trail
+  3  WHERE event_timestamp > SYSTIMESTAMP - INTERVAL '1' DAY
+  4  ORDER BY event_timestamp DESC FETCH FIRST 3 ROWS ONLY;
+
+EVENT_TIMESTAMP         DBUSERNAME ACTION_NAME OBJECT_NAME UNIFIED_AUDIT_POLICIES RETURN_CODE
+----------------------- ---------- ----------- ----------- ---------------------- -----------
+05-DEC-26 21.14.03.120  SCOTT      SELECT      EMPLOYEES   POL_SALARY_ACCESS                0
+05-DEC-26 20.58.41.005  JDOE       LOGON                   ORA_LOGON_FAILURES            1017
+05-DEC-26 20.10.12.761  SYSTEM     CREATE USER             ORA_SECURECONFIG                 0
+```
+
+`RETURN_CODE = 0` là thành công; khác 0 là mã lỗi ORA (1017 là sai user/mật khẩu).
+
+## Điểm hay ra thi
+
+- Unified audit trail lưu trong schema AUDSYS (SYSAUX), xem qua `UNIFIED_AUDIT_TRAIL`.
+- Mặc định sau cài là **mixed mode**; pure unified cần relink binary với `uniaud_on`.
+- Cần cả hai bước: `CREATE AUDIT POLICY` rồi `AUDIT POLICY`; policy chưa `AUDIT` thì không ghi gì.
+- `BY` và `EXCEPT` không dùng cùng lúc; `WHENEVER [NOT] SUCCESSFUL` lọc theo kết quả.
+- Policy có thể audit privileges, actions, roles và component (Data Pump, SQL*Loader direct load, RMAN…).
+- `ORA_SECURECONFIG` được bật sẵn; `ORA_LOGON_FAILURES` bật sẵn với database mới từ 12.2.
+- AUDIT_ADMIN quản lý; AUDIT_VIEWER chỉ xem.
+- Các thao tác cấu hình audit và dọn audit trail luôn bị audit (mandatory).
+- FGA audit theo điều kiện trên giá trị/cột; trong unified mode bản ghi FGA nằm trong `UNIFIED_AUDIT_TRAIL`.
+- Dọn audit trail bằng `DBMS_AUDIT_MGMT`, không dùng DELETE.
+
+## Khác biệt 12c → 19c
+
+- 12.1: unified auditing ra đời; bản ghi có thể được giữ trong hàng đợi SGA (queued-write) trước khi ghi xuống bảng.
+- 12.2: bản ghi ghi thẳng vào bảng nội bộ, tùy chọn queued-write và `FLUSH_UNIFIED_AUDIT_TRAIL` không còn cần thiết (deprecated); thêm `BY USERS WITH GRANTED ROLES`; `ORA_LOGON_FAILURES` bật sẵn.
+- 19c: mệnh đề `ONLY TOPLEVEL` để giảm lượng audit từ SQL đệ quy trong PL/SQL.
+
+## Tự kiểm tra
+
+1. Bạn tạo `CREATE AUDIT POLICY p1 ACTIONS DELETE ON hr.employees;` nhưng không thấy bản ghi nào sau khi xóa dữ liệu. Thiếu bước gì?
+2. Viết lệnh bật policy p1 cho tất cả user trừ HR_APP và chỉ ghi khi thao tác thất bại.
+3. Khác biệt giữa role AUDIT_ADMIN và AUDIT_VIEWER?
+4. Khi nào dùng FGA thay vì unified audit policy thông thường?
+5. Một DBA có role DBA chạy `DELETE FROM audsys.aud$unified` để giảm dung lượng. Điều gì xảy ra và cách đúng là gì?
+
+<details>
+<summary>Đáp án</summary>
+
+1. Thiếu `AUDIT POLICY p1;` để bật policy. Ngoài ra policy có hiệu lực với session theo quy tắc của loại policy, nên kiểm tra lại bằng session mới.
+2. `AUDIT POLICY p1 EXCEPT hr_app WHENEVER NOT SUCCESSFUL;`
+3. AUDIT_ADMIN tạo/quản lý policy, FGA và audit trail, xem được audit data. AUDIT_VIEWER chỉ xem audit data.
+4. Khi cần audit theo giá trị dữ liệu hoặc theo cột cụ thể, ví dụ chỉ ghi khi đọc cột lương của hàng có lương cao.
+5. Không làm được: audit trail chỉ đọc, kể cả với SYS (lỗi). Cách đúng: `DBMS_AUDIT_MGMT.SET_LAST_ARCHIVE_TIMESTAMP` và `CLEAN_AUDIT_TRAIL` hoặc purge job.
+
+</details>
+
+## Liên kết
+
+- Lab: [/labs/lab-11-audit/](/labs/lab-11-audit/)
+- Luyện câu hỏi: [/luyen-thi/?exam=1z0-082&topic=audit](/luyen-thi/?exam=1z0-082&topic=audit)
+- Security Guide 19c, "Configuring Audit Policies", "Administering the Audit Trail": [docs.oracle.com/en/database/oracle/oracle-database/19/dbseg/](https://docs.oracle.com/en/database/oracle/oracle-database/19/dbseg/)
+- PL/SQL Packages and Types Reference 19c (`DBMS_AUDIT_MGMT`, `DBMS_FGA`): [docs.oracle.com/en/database/oracle/oracle-database/19/arpls/](https://docs.oracle.com/en/database/oracle/oracle-database/19/arpls/)

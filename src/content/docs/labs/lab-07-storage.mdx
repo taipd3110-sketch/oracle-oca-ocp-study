@@ -1,0 +1,198 @@
+---
+title: "Lab 07 · Cấu trúc lưu trữ: tablespace và data file"
+description: Xem thông tin tablespace/segment, tạo tablespace INVENTORY, gây lỗi hết chỗ ORA-01653 rồi mở rộng bằng resize và thêm data file. Khoảng 45 phút.
+sidebar:
+  order: 7
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~45 phút · **Bài học:** [/lessons/oca/06-storage/](/lessons/oca/06-storage/) · **Chủ đề thi:** 1Z0-082 – Managing Database Storage Structures
+
+## Mục tiêu
+
+- Tra cứu tablespace, ngưỡng cảnh báo, số segment và segment lớn nhất bằng data dictionary.
+- Tạo tablespace locally managed, ASSM, smallfile tên `INVENTORY`.
+- Tái hiện lỗi `ORA-01653 unable to extend table` và xử lý theo hai cách: resize data file và add data file.
+- Biết OMF (`DB_CREATE_FILE_DEST`) giúp bỏ qua đường dẫn file.
+
+## Chuẩn bị
+
+- Đã có DBA1 ([Lab 03](/labs/lab-03-cong-cu/)) và INVENTORY ([Lab 06](/labs/lab-06-security/)).
+- Activity Guide 12c xem tablespace `EXAMPLE` bằng Cloud Control. Database 19c không còn tablespace `EXAMPLE` (schema mẫu cài vào USERS hoặc tablespace bạn chọn), nên lab dùng `USERS` và `SYSAUX`.
+- Đường dẫn data file của ORCLPDB1 trong lab: `/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/`. Thay bằng đường dẫn thật của bạn, tìm bằng `SELECT name FROM v$datafile;` trong PDB.
+
+```bash
+$ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+```
+
+## Các bước
+
+<Steps>
+
+1. **Tổng quan tablespace và dung lượng**
+
+   ```sql
+   SQL> COL tablespace_name FORMAT a12
+   SQL> SELECT t.tablespace_name, t.contents, t.extent_management, t.segment_space_management, t.bigfile,
+               ROUND(SUM(f.bytes)/1024/1024) size_mb
+          FROM dba_tablespaces t LEFT JOIN dba_data_files f ON f.tablespace_name = t.tablespace_name
+         GROUP BY t.tablespace_name, t.contents, t.extent_management, t.segment_space_management, t.bigfile;
+   SQL> SELECT tablespace_name, ROUND(used_percent,1) pct FROM dba_tablespace_usage_metrics;
+   ```
+
+   Kiểm tra: mọi tablespace đều `LOCAL`; SYSTEM dùng `MANUAL` segment space management, các tablespace còn lại `AUTO`. TEMP không có trong `dba_data_files` (xem `dba_temp_files`).
+
+2. **Ngưỡng cảnh báo tablespace đầy (câu hỏi 1 của guide)**
+
+   ```sql
+   SQL> SELECT object_name, warning_value, critical_value
+          FROM dba_thresholds WHERE metrics_name = 'Tablespace Space Usage';
+   ```
+
+   ```text
+   OBJECT_NAME  WARNING_VALUE CRITICAL_VALUE
+   ------------ ------------- --------------
+                85            97
+   ```
+
+   Kiểm tra: dòng có `OBJECT_NAME` rỗng là ngưỡng mặc định toàn database: cảnh báo 85%, nghiêm trọng 97%.
+
+3. **Số segment và segment lớn nhất (câu hỏi 2, 3)**
+
+   ```sql
+   SQL> SELECT COUNT(*) FROM dba_segments WHERE tablespace_name = 'SYSAUX';
+   SQL> SELECT * FROM (
+          SELECT owner, segment_name, segment_type, ROUND(bytes/1024/1024,1) mb
+            FROM dba_segments
+           WHERE tablespace_name = 'SYSAUX' AND segment_type = 'INDEX'
+           ORDER BY bytes DESC)
+        WHERE ROWNUM <= 5;
+   ```
+
+   Kiểm tra: con số tùy máy. Trong guide (tablespace EXAMPLE) index lớn nhất là `SH.CUSTOMERS_PK`.
+
+4. **Tạo tablespace INVENTORY 5 MB**
+
+   Script tương đương `P7script.sql` mà guide lấy từ **Show SQL**:
+
+   ```sql
+   SQL> CREATE SMALLFILE TABLESPACE inventory
+          DATAFILE '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/inventory01.dbf' SIZE 5M
+          LOGGING
+          EXTENT MANAGEMENT LOCAL AUTOALLOCATE
+          SEGMENT SPACE MANAGEMENT AUTO;
+   Tablespace created.
+   SQL> ALTER USER dba1 QUOTA UNLIMITED ON inventory;
+   ```
+
+   Kiểm tra:
+
+   ```sql
+   SQL> SELECT file_name, bytes/1024/1024 mb, autoextensible FROM dba_data_files WHERE tablespace_name = 'INVENTORY';
+   ```
+
+   Một file 5 MB, `AUTOEXTENSIBLE` = `NO`.
+
+5. **Tạo script nạp dữ liệu và gây lỗi hết chỗ**
+
+   Nội dung tương đương `lab_07_02_03.sql`: tạo bảng mỗi dòng ~1000 byte, rồi nhân đôi số dòng 12 lần.
+
+   ```bash
+   $ cat > /tmp/lab07_fill.sql <<'EOF'
+   set echo on
+   drop table x purge;
+   create table x (a char(1000)) tablespace inventory;
+   insert into x values ('a');
+   EOF
+   $ for i in $(seq 1 12); do echo "insert into x select * from x;" >> /tmp/lab07_fill.sql; done
+   $ printf "commit;\nselect count(*) from x;\nexit\n" >> /tmp/lab07_fill.sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1 @/tmp/lab07_fill.sql
+   ```
+
+   Kết quả mong đợi (rút gọn):
+
+   ```text
+   1024 rows created.
+   insert into x select * from x
+   *
+   ERROR at line 1:
+   ORA-01653: unable to extend table DBA1.X by 128 in tablespace INVENTORY
+   ```
+
+   Kiểm tra: lỗi xuất hiện ở khoảng lần nhân đôi lên 2048–4096 dòng; các insert trước đó vẫn được commit.
+
+6. **Cách 1: resize data file lên 40 MB**
+
+   ```sql
+   SQL> ALTER DATABASE DATAFILE '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/inventory01.dbf' RESIZE 40M;
+   Database altered.
+   ```
+
+7. **Cách 2: thêm data file thứ hai 30 MB**
+
+   ```sql
+   SQL> ALTER TABLESPACE inventory
+          ADD DATAFILE '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/inventory02.dbf' SIZE 30M;
+   Tablespace altered.
+   SQL> SELECT file_name, bytes/1024/1024 mb FROM dba_data_files WHERE tablespace_name = 'INVENTORY';
+   ```
+
+   Kiểm tra: hai file, 40 MB và 30 MB. Lưu ý: resize dùng `ALTER DATABASE`, thêm file dùng `ALTER TABLESPACE` – câu hỏi thi hay bẫy ở điểm này.
+
+8. **Chạy lại script**
+
+   ```bash
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1 @/tmp/lab07_fill.sql
+   ...
+   2048 rows created.
+   Commit complete.
+     COUNT(*)
+   ----------
+         4096
+   ```
+
+   Kiểm tra: không còn ORA-01653.
+
+9. **(Mở rộng) OMF và autoextend**
+
+   ```sql
+   SQL> SHOW PARAMETER db_create_file_dest
+   SQL> ALTER SESSION SET db_create_file_dest = '/u01/app/oracle/oradata';
+   SQL> CREATE TABLESPACE omf_demo;
+   SQL> SELECT file_name, bytes/1024/1024 mb, autoextensible, maxbytes/1024/1024/1024 max_gb
+          FROM dba_data_files WHERE tablespace_name = 'OMF_DEMO';
+   SQL> DROP TABLESPACE omf_demo INCLUDING CONTENTS AND DATAFILES;
+   ```
+
+   Kiểm tra: OMF tạo file 100 MB, autoextend tới 32 GB, tên dạng `o1_mf_omf_demo_xxxx_.dbf` trong thư mục `<GUID của PDB>/datafile`.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SELECT segment_name, ROUND(bytes/1024/1024,1) mb FROM dba_segments WHERE tablespace_name = 'INVENTORY';
+SQL> SELECT tablespace_name, ROUND(used_percent,1) FROM dba_tablespace_usage_metrics WHERE tablespace_name = 'INVENTORY';
+```
+
+Segment X nằm trong INVENTORY; tablespace có tổng 70 MB.
+
+## Dọn dẹp
+
+Tương đương `lab_07_02_06.sql`: chỉ xóa bảng X, **giữ** tablespace INVENTORY cho các lab sau.
+
+```sql
+SQL> DROP TABLE x PURGE;
+```
+
+```bash
+$ rm -f /tmp/lab07_fill.sql
+```
+
+Khi không còn cần: `DROP TABLESPACE inventory INCLUDING CONTENTS AND DATAFILES;`.
+
+## Câu hỏi suy ngẫm
+
+- Ưu nhược điểm của autoextend so với cấp phát cố định kèm cảnh báo ngưỡng?
+- Vì sao số trong thông báo lỗi là "by 128"? Nó tính bằng đơn vị gì?
+- Bigfile tablespace có giới hạn gì về số file, và vì sao lại phù hợp với ASM/OMF?

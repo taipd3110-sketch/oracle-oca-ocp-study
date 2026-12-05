@@ -1,0 +1,228 @@
+---
+title: "Lab 13 · Cấu hình cho recovery: FRA, redo multiplex, ARCHIVELOG, RMAN CONFIGURE"
+description: Kiểm tra control file, đặt kích thước FRA, nhân bản redo log, chuyển CDB sang ARCHIVELOG, thêm archive destination thứ hai và thiết lập RMAN. Khoảng 60 phút.
+sidebar:
+  order: 13
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~60 phút · **Bài học:** [/lessons/ocp/02-cau-hinh-rman/](/lessons/ocp/02-cau-hinh-rman/) · **Chủ đề thi:** 1Z0-082/083 – Configuring for Recoverability
+
+## Mục tiêu
+
+- Xác nhận control file đã được multiplex.
+- Cấu hình Fast Recovery Area (FRA) 8 GB.
+- Đảm bảo mỗi redo log group có ít nhất hai member.
+- Chuyển CDB sang **ARCHIVELOG** và cấu hình hai archive destination.
+- Thiết lập RMAN: retention policy, control file autobackup, xem `SHOW ALL`.
+
+## Chuẩn bị
+
+- CDB `ORCLCDB`. ARCHIVELOG là thuộc tính của **cả CDB**, không bật riêng cho PDB được.
+- Activity Guide làm bước 1–3 bằng EM Express (Storage → Control Files, Redo Log Groups; Configuration → Initialization Parameters). Lab này dùng SQL; script tham khảo `13.BR_Configure.sql` và `sol_archivelog_mode.sh` trong tài liệu gốc.
+- Đường dẫn ví dụ: data file CDB `/u01/app/oracle/oradata/ORCLCDB/`, FRA `/u01/app/oracle/fast_recovery_area`. Kiểm tra `df -h` để chắc ổ đĩa còn trống ít nhất 8 GB.
+
+<Aside type="caution">
+Bước 5 restart CDB. Bước 7 (tùy chọn) sửa control file khi database tắt. Làm trên máy lab.
+</Aside>
+
+## Các bước
+
+<Steps>
+
+1. **Control file đã multiplex chưa?**
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> SELECT name FROM v$controlfile;
+   SQL> SHOW PARAMETER control_files
+   ```
+
+   Kết quả mong đợi: 2 file (DBCA 19c thường đặt một trong oradata, một trong FRA). Guide 12c cũng có 2.
+
+2. **FRA: xem và đặt kích thước 8 GB**
+
+   ```sql
+   SQL> SHOW PARAMETER db_recovery_file_dest
+   NAME                        TYPE        VALUE
+   --------------------------- ----------- ----------------------------------
+   db_recovery_file_dest       string      /u01/app/oracle/fast_recovery_area
+   db_recovery_file_dest_size  big integer 12732M
+   SQL> ALTER SYSTEM SET db_recovery_file_dest_size = 8G SCOPE = BOTH;
+   SQL> SELECT name, space_limit/1024/1024 limit_mb, space_used/1024/1024 used_mb, number_of_files
+          FROM v$recovery_file_dest;
+   ```
+
+   Kiểm tra: tham số dynamic, không cần restart. Luôn đặt `_SIZE` **trước** `DB_RECOVERY_FILE_DEST` khi cấu hình FRA lần đầu.
+
+3. **Redo log: thêm member thứ hai cho mỗi group**
+
+   ```sql
+   SQL> SELECT l.group#, l.members, f.member FROM v$log l JOIN v$logfile f ON f.group# = l.group# ORDER BY 1;
+   SQL> ALTER DATABASE ADD LOGFILE MEMBER '/u01/app/oracle/fast_recovery_area/ORCLCDB/redo01b.log' TO GROUP 1;
+   SQL> ALTER DATABASE ADD LOGFILE MEMBER '/u01/app/oracle/fast_recovery_area/ORCLCDB/redo02b.log' TO GROUP 2;
+   SQL> ALTER DATABASE ADD LOGFILE MEMBER '/u01/app/oracle/fast_recovery_area/ORCLCDB/redo03b.log' TO GROUP 3;
+   SQL> SELECT group#, status, member FROM v$logfile ORDER BY group#;
+   ```
+
+   Kiểm tra: member mới có `STATUS` = `INVALID` cho tới khi group đó được ghi lần đầu. Chạy `ALTER SYSTEM SWITCH LOGFILE;` ba lần, status chuyển về rỗng (bình thường). Guide đặt member thứ hai cùng thư mục oradata; tốt hơn là đặt trên đĩa khác (ở đây là FRA).
+
+   Thư mục phải tồn tại trước: `host mkdir -p /u01/app/oracle/fast_recovery_area/ORCLCDB`.
+
+4. **Kiểm tra log mode hiện tại**
+
+   ```sql
+   SQL> ARCHIVE LOG LIST
+   Database log mode              No Archive Mode
+   Automatic archival             Disabled
+   Archive destination            USE_DB_RECOVERY_FILE_DEST
+   ```
+
+5. **Chuyển sang ARCHIVELOG**
+
+   Nội dung tương đương `sol_archivelog_mode.sh`:
+
+   ```sql
+   SQL> SHUTDOWN IMMEDIATE
+   SQL> STARTUP MOUNT
+   SQL> ALTER DATABASE ARCHIVELOG;
+   Database altered.
+   SQL> ALTER DATABASE OPEN;
+   SQL> ARCHIVE LOG LIST
+   Database log mode              Archive Mode
+   Automatic archival             Enabled
+   Archive destination            USE_DB_RECOVERY_FILE_DEST
+   Oldest online log sequence     12
+   Next log sequence to archive   14
+   Current log sequence           14
+   ```
+
+   Kiểm tra: `SELECT log_mode FROM v$database;` = `ARCHIVELOG`; có process `ora_arc0_ORCLCDB`. Guide shutdown và startup thêm lần nữa sau khi mở – không bắt buộc.
+
+6. **Hai archive destination**
+
+   ```bash
+   $ mkdir -p /u01/app/oracle/archive_dir2
+   ```
+
+   ```sql
+   SQL> ALTER SYSTEM SET log_archive_dest_1 = 'LOCATION=USE_DB_RECOVERY_FILE_DEST' SCOPE = BOTH;
+   SQL> ALTER SYSTEM SET log_archive_dest_2 = 'LOCATION=/u01/app/oracle/archive_dir2' SCOPE = BOTH;
+   SQL> ALTER SYSTEM SWITCH LOGFILE;
+   SQL> ALTER SYSTEM SWITCH LOGFILE;
+   SQL> SELECT dest_id, sequence#, name FROM v$archived_log
+         WHERE first_time > SYSDATE - 1/24 ORDER BY sequence#, dest_id;
+   ```
+
+   ```text
+   DEST_ID  SEQUENCE# NAME
+   ------- ---------- --------------------------------------------------------------
+         1         14 /u01/app/oracle/fast_recovery_area/ORCLCDB/archivelog/2026_.../o1_mf_1_14_..._.arc
+         2         14 /u01/app/oracle/archive_dir2/1_14_1123456789.dbf
+   ```
+
+   Kiểm tra: mỗi sequence có hai bản. Guide đặt `log_archive_dest_1` bằng đường dẫn cứng bên trong FRA; dùng `USE_DB_RECOVERY_FILE_DEST` thì file được FRA quản lý (tự xóa khi cần chỗ, nếu đã backup/obsolete).
+
+   ```sql
+   SQL> SELECT dest_id, status, destination, error FROM v$archive_dest WHERE dest_id IN (1,2);
+   ```
+
+7. **(Tùy chọn) Thêm control file thứ ba**
+
+   ```sql
+   SQL> ALTER SYSTEM SET control_files =
+          '/u01/app/oracle/oradata/ORCLCDB/control01.ctl',
+          '/u01/app/oracle/fast_recovery_area/ORCLCDB/control02.ctl',
+          '/u01/app/oracle/archive_dir2/control03.ctl' SCOPE = SPFILE;
+   SQL> SHUTDOWN IMMEDIATE
+   SQL> host cp /u01/app/oracle/oradata/ORCLCDB/control01.ctl /u01/app/oracle/archive_dir2/control03.ctl
+   SQL> STARTUP
+   SQL> SELECT name FROM v$controlfile;
+   ```
+
+   Hai đường dẫn đầu phải đúng với kết quả bước 1 của bạn. Kiểm tra: ba dòng. Nếu startup báo ORA-00205, sửa `control_files` bằng pfile (xem Lab 04).
+
+8. **RMAN: xem cấu hình mặc định**
+
+   ```bash
+   $ rman target /
+   RMAN> SHOW ALL;
+   ```
+
+   ```text
+   CONFIGURE RETENTION POLICY TO REDUNDANCY 1; # default
+   CONFIGURE BACKUP OPTIMIZATION OFF; # default
+   CONFIGURE DEFAULT DEVICE TYPE TO DISK; # default
+   CONFIGURE CONTROLFILE AUTOBACKUP ON; # default
+   ...
+   ```
+
+   Kiểm tra: từ 12.2, control file autobackup mặc định ON (guide 12.1 phải bật ở Practice 14-2).
+
+9. **RMAN: đặt retention policy và các tùy chọn**
+
+   ```text
+   RMAN> CONFIGURE RETENTION POLICY TO RECOVERY WINDOW OF 7 DAYS;
+   RMAN> CONFIGURE BACKUP OPTIMIZATION ON;
+   RMAN> CONFIGURE CONTROLFILE AUTOBACKUP ON;
+   RMAN> CONFIGURE DEVICE TYPE DISK PARALLELISM 2 BACKUP TYPE TO COMPRESSED BACKUPSET;
+   RMAN> CONFIGURE ARCHIVELOG DELETION POLICY TO BACKED UP 1 TIMES TO DEVICE TYPE DISK;
+   RMAN> SHOW ALL;
+   RMAN> REPORT SCHEMA;
+   ```
+
+   Kiểm tra: các dòng vừa đặt không còn chú thích `# default`. `REPORT SCHEMA` liệt kê data file của CDB$ROOT, PDB$SEED và ORCLPDB1 cùng tablespace.
+
+10. **(Tùy chọn) Recovery catalog**
+
+    Thực tế catalog đặt trên database riêng. Trong lab có thể dùng chính ORCLPDB1 để làm quen cú pháp:
+
+    ```sql
+    $ sqlplus / as sysdba
+    SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+    SQL> CREATE TABLESPACE rcat_ts DATAFILE '/u01/app/oracle/oradata/ORCLCDB/ORCLPDB1/rcat01.dbf' SIZE 200M;
+    SQL> CREATE USER rcowner IDENTIFIED BY oracle_4U DEFAULT TABLESPACE rcat_ts QUOTA UNLIMITED ON rcat_ts;
+    SQL> GRANT recovery_catalog_owner TO rcowner;
+    ```
+
+    ```text
+    $ rman catalog rcowner/oracle_4U@localhost:1521/orclpdb1
+    RMAN> CREATE CATALOG;
+    RMAN> CONNECT TARGET /
+    RMAN> REGISTER DATABASE;
+    RMAN> REPORT SCHEMA;
+    ```
+
+    Kiểm tra: `REGISTER DATABASE` báo "database registered in recovery catalog" và "full resync complete".
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SELECT log_mode, flashback_on FROM v$database;
+SQL> SELECT group#, members FROM v$log;
+SQL> SELECT name, space_limit/1024/1024/1024 gb FROM v$recovery_file_dest;
+```
+
+`LOG_MODE` = ARCHIVELOG, mỗi group 2 member, FRA 8 GB.
+
+## Dọn dẹp
+
+**Giữ ARCHIVELOG, FRA và cấu hình RMAN**: Lab 14 và Lab 15 cần chúng. Chỉ gỡ destination thứ hai để khỏi đầy đĩa:
+
+```sql
+SQL> ALTER SYSTEM SET log_archive_dest_2 = '' SCOPE = BOTH;
+```
+
+```bash
+$ rm -f /u01/app/oracle/archive_dir2/*.dbf
+```
+
+Nếu đã làm bước 7, đưa `control_files` về hai file như cũ (SCOPE=SPFILE, restart) trước khi xóa `control03.ctl`. Nếu đã làm bước 10 và không cần catalog: `rman catalog ...` → `DROP CATALOG;` (gõ hai lần), rồi `DROP USER rcowner CASCADE; DROP TABLESPACE rcat_ts INCLUDING CONTENTS AND DATAFILES;`.
+
+## Câu hỏi suy ngẫm
+
+- Vì sao database production gần như luôn chạy ARCHIVELOG? Điều gì không làm được ở NOARCHIVELOG?
+- Retention policy kiểu `REDUNDANCY` và `RECOVERY WINDOW` khác nhau thế nào khi `REPORT OBSOLETE`?
+- Nếu FRA đầy, chuyện gì xảy ra với database ARCHIVELOG? Cách xử lý nhanh là gì?

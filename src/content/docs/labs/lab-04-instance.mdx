@@ -1,0 +1,248 @@
+---
+title: "Lab 04 · Quản lý instance: tham số, startup/shutdown, alert log"
+description: Đổi tham số với SCOPE, khởi động và tắt CDB qua từng giai đoạn, mở PDB, đọc alert log bằng ADRCI. Khoảng 60 phút.
+sidebar:
+  order: 4
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~60 phút · **Bài học:** [/lessons/oca/03-quan-ly-instance/](/lessons/oca/03-quan-ly-instance/) · **Chủ đề thi:** 1Z0-082 – Managing the Database Instance
+
+## Mục tiêu
+
+- Xem và đổi tham số khởi tạo với `SCOPE=MEMORY | SPFILE | BOTH`, phân biệt tham số dynamic và static.
+- Đổi tham số ở mức PDB (`ISPDB_MODIFIABLE`).
+- Đưa CDB qua các giai đoạn `NOMOUNT → MOUNT → OPEN` và các kiểu shutdown.
+- Mở/đóng PDB, lưu trạng thái mở bằng `SAVE STATE`.
+- Sao lưu spfile ra pfile, đọc alert log bằng ADRCI.
+
+## Chuẩn bị
+
+- Đã làm [Lab 03](/labs/lab-03-cong-cu/) (có user DBA1).
+- Activity Guide làm Practice 4-1 bằng Cloud Control và 4-2 bằng EM Express; lab này làm toàn bộ bằng SQL*Plus (có ghi chú thao tác EM Express tương ứng). Database `orcl` của guide = `ORCLCDB` ở đây.
+
+<Aside type="caution">
+Lab có tắt/khởi động lại CDB. Mọi người đang dùng ORCLCDB sẽ bị ngắt kết nối. Chỉ làm trên máy lab.
+</Aside>
+
+## Các bước
+
+<Steps>
+
+1. **Sao lưu spfile ra pfile trước khi đụng vào tham số**
+
+   ```bash
+   $ . oraenv          # ORACLE_SID = ORCLCDB
+   $ sqlplus / as sysdba
+   ```
+
+   ```sql
+   SQL> SHOW PARAMETER spfile
+   SQL> CREATE PFILE = '/tmp/initORCLCDB_lab04.ora' FROM SPFILE;
+   File created.
+   ```
+
+   Kiểm tra: `host ls -l /tmp/initORCLCDB_lab04.ora` thấy file text chứa các tham số khác mặc định.
+
+2. **Xem và đổi một tham số dynamic**
+
+   ```sql
+   SQL> SHOW PARAMETER job_queue_processes
+   NAME                  TYPE    VALUE
+   --------------------- ------- -----
+   job_queue_processes   integer 4000
+   SQL> SELECT name, issys_modifiable, isses_modifiable, ispdb_modifiable
+          FROM v$parameter WHERE name = 'job_queue_processes';
+   SQL> ALTER SYSTEM SET job_queue_processes = 1000 SCOPE = BOTH;
+   System altered.
+   SQL> SHOW PARAMETER job_queue_processes
+   ```
+
+   Kết quả mong đợi: `ISSYS_MODIFIABLE` = `IMMEDIATE` (dynamic), giá trị mới 1000. Giá trị mặc định 19c là 4000 (12c guide thấy 1000 hoặc 15 vì đã sửa trước đó).
+
+   Kiểm tra cả bộ nhớ lẫn spfile:
+
+   ```sql
+   SQL> SELECT name, value FROM v$spparameter WHERE name = 'job_queue_processes';
+   ```
+
+   Trên EM Express: **Configuration → Initialization Parameters**, tìm `job`, bấm **Set**, chọn scope, **Show SQL** để thấy đúng lệnh trên.
+
+3. **Thử đổi một tham số static**
+
+   ```sql
+   SQL> ALTER SYSTEM SET processes = 400 SCOPE = MEMORY;
+   ORA-02095: specified initialization parameter cannot be modified
+   SQL> ALTER SYSTEM SET processes = 400 SCOPE = SPFILE;
+   System altered.
+   SQL> SELECT name, value FROM v$parameter WHERE name='processes'
+        UNION ALL
+        SELECT name, value FROM v$spparameter WHERE name='processes';
+   ```
+
+   Kiểm tra: `v$parameter` vẫn giá trị cũ, `v$spparameter` = 400. Giá trị mới chỉ có hiệu lực sau khi restart. Đặt lại để không ảnh hưởng lab khác:
+
+   ```sql
+   SQL> ALTER SYSTEM RESET processes SCOPE = SPFILE;
+   ```
+
+   (Nếu `processes` vốn đã có trong spfile từ DBCA, thay vì RESET hãy đặt lại đúng giá trị cũ ghi trong `/tmp/initORCLCDB_lab04.ora`.)
+
+4. **Tham số ở mức PDB**
+
+   ```sql
+   SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+   SQL> ALTER SYSTEM SET open_cursors = 500 SCOPE = BOTH;
+   SQL> SHOW PARAMETER open_cursors
+   SQL> ALTER SESSION SET CONTAINER = CDB$ROOT;
+   SQL> SHOW PARAMETER open_cursors
+   SQL> SELECT con_id, name, value FROM v$system_parameter WHERE name = 'open_cursors';
+   SQL> SELECT db_uniq_name, pdb_uid, name, value$ FROM pdb_spfile$ WHERE name = 'open_cursors';
+   ```
+
+   Kiểm tra: ORCLPDB1 thấy 500, CDB$ROOT vẫn giá trị cũ (thường 300). Giá trị riêng của PDB được lưu trong bảng `PDB_SPFILE$` của root, không nằm trong spfile của CDB.
+
+5. **Shutdown IMMEDIATE và xác nhận database không khả dụng**
+
+   ```sql
+   SQL> SHUTDOWN IMMEDIATE
+   Database closed.
+   Database dismounted.
+   ORACLE instance shut down.
+   SQL> exit
+   ```
+
+   ```bash
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   ERROR:
+   ORA-12514: TNS:listener does not currently know of service requested ...
+   $ sqlplus / as sysdba
+   Connected to an idle instance.
+   ```
+
+   Kiểm tra: kết nối qua listener thất bại; kết nối local báo "idle instance". (Trong guide 12c lỗi là `ORA-01034 ORACLE not available` do kết nối local tới non-CDB.)
+
+6. **Khởi động từng giai đoạn**
+
+   ```sql
+   SQL> STARTUP NOMOUNT
+   ORACLE instance started.
+   SQL> SELECT status FROM v$instance;          -- STARTED
+   SQL> ALTER DATABASE MOUNT;
+   SQL> SELECT status FROM v$instance;          -- MOUNTED
+   SQL> SELECT name, open_mode FROM v$pdbs;     -- PDB đều MOUNTED
+   SQL> ALTER DATABASE OPEN;
+   SQL> SELECT status FROM v$instance;          -- OPEN
+   SQL> SELECT name, open_mode FROM v$pdbs;
+   ```
+
+   Kết quả mong đợi ở lần truy vấn cuối:
+
+   ```text
+   NAME       OPEN_MODE
+   ---------- ----------
+   PDB$SEED   READ ONLY
+   ORCLPDB1   MOUNTED      <-- hoặc READ WRITE nếu đã SAVE STATE trước đó
+   ```
+
+   Kiểm tra: ở `NOMOUNT` chỉ đọc spfile; ở `MOUNT` đã đọc control file; ở `OPEN` mới mở data file và redo log.
+
+7. **Mở PDB và lưu trạng thái**
+
+   ```sql
+   SQL> ALTER PLUGGABLE DATABASE orclpdb1 OPEN;
+   SQL> ALTER PLUGGABLE DATABASE orclpdb1 SAVE STATE;
+   SQL> SELECT con_name, state FROM dba_pdb_saved_states;
+   ```
+
+   ```text
+   CON_NAME   STATE
+   ---------- -----
+   ORCLPDB1   OPEN
+   ```
+
+   Kiểm tra: lần startup sau ORCLPDB1 tự mở READ WRITE.
+
+8. **Restart để áp dụng thay đổi và kiểm tra lại**
+
+   ```sql
+   SQL> SHUTDOWN IMMEDIATE
+   SQL> STARTUP
+   SQL> SELECT name, open_mode FROM v$pdbs;
+   SQL> SHOW PARAMETER job_queue_processes
+   SQL> SHOW PARAMETER sga_max_size
+   SQL> SHOW PARAMETER db_cache_size
+   SQL> SHOW PARAMETER shared_pool_size
+   ```
+
+   Kiểm tra: ORCLPDB1 = READ WRITE; `job_queue_processes` = 1000 (đã lưu vào spfile ở bước 2). `db_cache_size` và `shared_pool_size` = 0 nghĩa là các vùng này do ASMM/AMM tự điều chỉnh.
+
+9. **Các chế độ shutdown khác (đọc hiểu, làm thử nếu muốn)**
+
+   | Lệnh | Chờ session thoát | Chờ transaction | Cần instance recovery khi mở lại |
+   |---|---|---|---|
+   | `SHUTDOWN NORMAL` | Có | Có | Không |
+   | `SHUTDOWN TRANSACTIONAL` | Không | Có | Không |
+   | `SHUTDOWN IMMEDIATE` | Không | Không (rollback) | Không |
+   | `SHUTDOWN ABORT` | Không | Không | **Có** |
+
+   <Aside type="caution">
+   `SHUTDOWN ABORT` tương đương mất điện: không checkpoint, SMON phải làm instance recovery khi startup. Chỉ dùng khi IMMEDIATE treo. Lab 12 sẽ thực hành có kiểm soát.
+   </Aside>
+
+10. **Đọc alert log bằng ADRCI**
+
+    ```bash
+    $ adrci
+    adrci> show homes
+    ADR Homes:
+    diag/rdbms/orclcdb/ORCLCDB
+    diag/tnslsnr/<host>/listener
+    adrci> set home diag/rdbms/orclcdb/ORCLCDB
+    adrci> show alert -tail 50
+    adrci> show alert -p "message_text like '%Starting ORACLE instance%'"
+    adrci> exit
+    ```
+
+    Hoặc đọc trực tiếp file text:
+
+    ```bash
+    $ grep -nE "Starting ORACLE instance|ALTER DATABASE MOUNT|ALTER DATABASE OPEN|Completed: ALTER DATABASE OPEN" \
+        $ORACLE_BASE/diag/rdbms/orclcdb/ORCLCDB/trace/alert_ORCLCDB.log | tail -8
+    ```
+
+    Kiểm tra: thấy chuỗi `Starting ORACLE instance (normal)`, rồi `ALTER DATABASE MOUNT`, rồi `ALTER DATABASE OPEN`, rồi `ALTER PLUGGABLE DATABASE ... OPEN` – đúng thứ tự các giai đoạn đã làm.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> SELECT instance_name, status, startup_time FROM v$instance;
+SQL> SELECT name, open_mode FROM v$pdbs;
+SQL> SELECT name, value FROM v$spparameter WHERE name IN ('job_queue_processes','processes');
+```
+
+Instance `OPEN`, `startup_time` vừa cập nhật, ORCLPDB1 READ WRITE.
+
+## Dọn dẹp
+
+```sql
+SQL> ALTER SYSTEM SET job_queue_processes = 4000 SCOPE = BOTH;   -- hoặc RESET về mặc định
+SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+SQL> ALTER SYSTEM RESET open_cursors SCOPE = BOTH;
+SQL> ALTER SESSION SET CONTAINER = CDB$ROOT;
+SQL> host rm -f /tmp/initORCLCDB_lab04.ora
+```
+
+Giữ `SAVE STATE` cho ORCLPDB1 để các lab sau không phải mở PDB thủ công.
+
+<Aside type="tip">
+Nếu instance không khởi động được vì tham số sai trong spfile: `STARTUP PFILE='/tmp/initORCLCDB_lab04.ora'` rồi `CREATE SPFILE FROM PFILE='/tmp/initORCLCDB_lab04.ora';` – đó là lý do bước 1 luôn sao lưu pfile.
+</Aside>
+
+## Câu hỏi suy ngẫm
+
+- Vì sao `ALTER SYSTEM SET ... SCOPE=SPFILE` lại thành công với tham số static còn `SCOPE=MEMORY` thì không?
+- Thứ tự tìm file tham số khi `STARTUP` không chỉ định pfile là gì (`spfileSID.ora`, `spfile.ora`, `initSID.ora`)?
+- Điều gì xảy ra với các PDB khi bạn `SHUTDOWN IMMEDIATE` ở CDB$ROOT? Và khi `ALTER PLUGGABLE DATABASE orclpdb1 CLOSE` thì instance có bị ảnh hưởng không?
