@@ -25,6 +25,54 @@ CHOOSE = re.compile(r'choose\s+(one|two|three|four|five|1|2|3|4|5)', re.I)
 WORDNUM = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5}
 WHICH_N = re.compile(r'\bwhich\s+(two|three|four|five)\b', re.I)
 
+# Some source PDFs (e.g. 1Z0-082 V13.25) lost the line breaks inside SQL, so pdftotext
+# yields "DUE_AMOUNTFROM customersWHERE ...". Re-split those glued clause keywords.
+GLUE_NL = [
+    (re.compile(r'(?<=[a-z0-9"\'&])(?=(?:FROM|WHERE|GROUP BY|ORDER BY|HAVING|USING)\b)'), '\n'),
+    (re.compile(r'\b([A-Za-z]\w*_\w*?)(?=(?:FROM|WHERE)\b)'), r'\1\n'),   # DUE_AMOUNTFROM
+    (re.compile(r'\bNULL(?=(?:AND|OR)\b)'), 'NULL\n'),                       # NULLAND
+    (re.compile(r'\)(?=(?:FROM|WHERE|AND|OR)\b)'), ') '),                     # ')FROM DUAL'
+]
+SQL_KW = (r'SELECT|FROM|WHERE|AND|OR|GROUP BY|ORDER BY|HAVING|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|NATURAL|ON|USING|'
+          r'UNION|INTERSECT|MINUS|INSERT|INTO|VALUES|UPDATE|SET|DELETE|MERGE|WHEN|THEN|ELSE|END|CASE|CREATE|ALTER|'
+          r'DROP|TRUNCATE|GRANT|REVOKE|COMMIT|ROLLBACK|SAVEPOINT|CONNECT BY|START WITH|FETCH|OFFSET|WITH|BEGIN|'
+          r'DECLARE|EXEC|EXECUTE|STARTUP|SHUTDOWN|BACKUP|RESTORE|RECOVER|RUN|CONFIGURE|ALLOCATE|SQL>|RMAN>|DGMGRL>')
+KW_START = re.compile(r'^(?:\)|' + SQL_KW + r')(?=\W|$)')
+
+
+def deglue(ln):
+    for pat, rep in GLUE_NL:
+        ln = pat.sub(rep, ln)
+    return ln
+
+
+STOPWORDS = {'the', 'is', 'are', 'be', 'will', 'can', 'must', 'that', 'which', 'of', 'to', 'an', 'it', 'its',
+             'when', 'if', 'has', 'have', 'only', 'because', 'after', 'before', 'you', 'your', 'this', 'these',
+             'was', 'were', 'should', 'would', 'cannot', 'does', 'do'}
+
+
+def looks_code(ln):
+    """True when a line looks like SQL/command text rather than wrapped prose."""
+    ln = ln.strip()
+    return bool(KW_START.match(ln) or ln.endswith((';', ',')))
+
+
+def is_prose(first):
+    """Option whose first line reads like an English sentence ("The query fails ...")."""
+    # ALL-CAPS words are SQL keywords/identifiers (TO, IS, WHEN, ONLY ...), so only count lower/Title case.
+    words = re.findall(r"\b[A-Za-z][a-z]*\b", re.sub(r"'[^']*'|\"[^\"]*\"", ' ', first))
+    hits = [w.lower() for w in words if w.lower() in STOPWORDS]
+    return 'the' in hits or len(hits) >= 2
+
+
+def join_cont(text, cont):
+    """Append a continuation line to an option, keeping line breaks for SQL/code."""
+    if not text:
+        return cont
+    lines = text.split('\n')
+    code = not is_prose(lines[0]) and (looks_code(lines[-1]) or looks_code(cont))
+    return text + ('\n' if code else ' ') + cont
+
 
 def clean_lines(text):
     out = []
@@ -32,7 +80,7 @@ def clean_lines(text):
         ln = re.sub('[\ue000-\uf8ff\u2022\u00a0\ufffd\t]', ' ', ln).rstrip()
         if any(p.search(ln) for p in NOISE):
             continue
-        out.append(ln)
+        out += deglue(ln).split('\n')
     return out
 
 
@@ -62,7 +110,7 @@ def parse(text, strict):
         if mode == 'stem':
             cur['stem'].append(ln.strip())
         elif mode == 'opt' and cur['options']:
-            cur['options'][-1][1] += ' ' + ln.strip()
+            cur['options'][-1][1] = join_cont(cur['options'][-1][1], ln.strip())
         elif mode in ('expl', 'ans'):
             mode = 'expl'; cur['expl'].append(ln.strip())
     return qs
@@ -74,7 +122,8 @@ def norm(s):
 
 def finalize(q, exam, source):
     stem = '\n'.join(s for s in q['stem'] if s).strip()
-    opts = [{'key': k, 'text': re.sub(r'\s+', ' ', t).strip()} for k, t in q['options']]
+    opts = [{'key': k, 'text': '\n'.join(l for l in (re.sub(r'[ \t]+', ' ', x).strip() for x in t.split('\n')) if l)}
+            for k, t in q['options']]
     flags = []
     m = CHOOSE.search(stem) or WHICH_N.search(stem)
     expected = None
@@ -114,6 +163,11 @@ if __name__ == '__main__':
     source = source.rstrip('!')
     out = []
     for f in files:
-        with open(f, encoding='utf-8', errors='replace') as fh:
-            out += [finalize(q, exam, source) for q in parse(fh.read(), strict)]
+        with open(f, 'rb') as fh:
+            raw = fh.read()
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError:   # soffice txt:Text writes the system 8-bit charset
+            text = raw.decode('cp1252', errors='replace')
+        out += [finalize(q, exam, source) for q in parse(text, strict)]
     json.dump(out, sys.stdout, ensure_ascii=False, indent=1)
