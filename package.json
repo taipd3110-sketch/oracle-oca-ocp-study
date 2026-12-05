@@ -20,6 +20,7 @@
     "unist-util-visit": "^5.2.0"
   },
   "devDependencies": {
+    "typescript": "^6.0.3",
     "vitest": "^5.1.2"
   }
 }
