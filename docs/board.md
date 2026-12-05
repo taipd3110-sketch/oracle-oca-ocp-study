@@ -49,8 +49,15 @@ Mọi subagent đều **query graphify trước** (`graphify query "<câu hỏi>
 | ID | Agent | Task | Trạng thái |
 | --- | --- | --- | --- |
 | UX-02 | UI/UX | Trang demo 3 phương án style để Tai chọn | Xong |
+| UX-03 | UI/UX | Tai duyệt giao diện ocean blue kiểu khóa học | Xong |
 | UX-03a | UI/UX | Demo giao diện kiểu khóa học (giống Udemy), màu ocean blue | Xong |
-| UX-03b | Dev | Áp giao diện đã duyệt vào web | Chờ Tai duyệt UX-03a |
+| UX-03b-1 | Dev | Áp token ocean vào theme.css (header, link, focus, badge, progress) | Đang làm (Dev) |
+| UX-03b-6 | Dev | Tiến độ theo từng bài (items) trong localStorage + sync | Đang làm (Dev) |
+| UX-03b-2 | UI/UX | Trang chủ: hero + TodayCard "Đang học" + CourseCards | Chờ (sau b-1) |
+| UX-03b-3 | UI/UX | Trang khóa học /khoa-hoc/oca, /ocp (accordion theo tuần) | Chờ (sau b-1) |
+| UX-03b-4 | UI/UX | Màn học bài: sidebar, Bài trước/tiếp, đánh dấu xong, tabs, code | Chờ (sau b-1) |
+| UX-03b-5 | UI/UX | Luyện đề: option/verdict/giải thích AI, thẻ thi mô phỏng | Chờ (sau b-1) |
+| UX-03b-7 | Tester | Chụp lại 4 màn + kiểm tra bàn phím & tương phản | Chờ (sau b-2..5) |
 
 ## Đợt 2: Dev (từ báo cáo SA/BA/UI-UX)
 | ID | Agent | Task | Trạng thái |
@@ -82,9 +89,9 @@ Mọi subagent đều **query graphify trước** (`graphify query "<câu hỏi>
 | Q-04 | Dev | Sửa id câu hỏi bị trùng (082: 10, 083: 7, 061: 1) | Xong |
 | Q-05 | Dev | Sửa gán chủ đề: câu SQL bị xếp vào backup-recovery (082) | Chờ |
 | Q-06 | Dev | Cờ thiếu hình minh họa (exhibit) cho câu dài/"command"/"parameters" (BUG-T04-01/02) | Xong |
-| Q-07 | Dev | Gộp câu trùng 083 8a54dee4fc và 8a54dee4fc-2 | Đang làm (Dev) |
+| Q-07 | Dev | Gộp câu trùng 083 8a54dee4fc và 8a54dee4fc-2 | Xong |
 | Q-08 | DBA | Rà 4 đáp án dump nghi sai (082: 7301990099, bb3a695d66, 17f86ae402, e84bc6373d) | Chờ |
-| T-05 | Dev | BUG-T03-01: TodayCard khi hoàn thành hết 30 ngày | Đang làm (Dev) |
+| T-05 | Dev | BUG-T03-01: TodayCard khi hoàn thành hết 30 ngày | Xong |
 | Q-09 | DBA | Rà đáp án dump nghi sai storage-space (10 câu) gộp vào Q-08 | Chờ |
 | Q-03 | Dev | Lấy đáp án bộ 72q (docx/pdf đánh dấu bằng định dạng) và 1Z0-060 | Chờ |
 | Q-10 | DBA | Giải thích tiếng Việt 082: chủ đề undo | Xong |
