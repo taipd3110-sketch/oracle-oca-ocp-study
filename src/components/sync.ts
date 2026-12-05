@@ -50,24 +50,61 @@ async function userId(): Promise<string | null> {
   return data.session?.user.id ?? null;
 }
 
+export type SyncStatus = { state: 'idle' | 'syncing' | 'ok' | 'error'; message?: string };
+let status: SyncStatus = { state: 'idle' };
+const listeners = new Set<(s: SyncStatus) => void>();
+export function getSyncStatus(): SyncStatus { return status; }
+export function setSyncStatus(s: SyncStatus) { status = s; listeners.forEach(l => l(s)); }
+/** Calls `fn` now and on every change; returns an unsubscribe function. */
+export function subscribeSyncStatus(fn: (s: SyncStatus) => void): () => void {
+  listeners.add(fn); fn(status);
+  return () => { listeners.delete(fn); };
+}
+
 /** Pull from the server (if signed in), merge with local, save locally, push the merge back. Every push goes through here. */
 export async function syncProgress(): Promise<{ progress: Progress; synced: boolean }> {
-  const uid = await userId();
-  if (!supabase || !uid) return { progress: loadProgress(), synced: false };
-  const { data, error } = await supabase.from('progress').select('data').eq('user_id', uid).maybeSingle();
-  if (error) return { progress: loadProgress(), synced: false };
-  // Read local only after the network round-trip so changes made meanwhile are not lost.
-  const merged = mergeProgress(loadProgress(), { ...emptyProgress(), ...((data?.data as Progress) ?? {}) });
-  saveProgress(merged);
-  await supabase.from('progress').upsert({ user_id: uid, data: merged, updated_at: new Date().toISOString() });
-  return { progress: merged, synced: true };
+  setSyncStatus({ state: 'syncing' });
+  try {
+    const uid = await userId();
+    if (!supabase || !uid) { setSyncStatus({ state: 'idle' }); return { progress: loadProgress(), synced: false }; }
+    const { data, error } = await supabase.from('progress').select('data').eq('user_id', uid).maybeSingle();
+    if (error) throw error;
+    // Read local only after the network round-trip so changes made meanwhile are not lost.
+    const merged = mergeProgress(loadProgress(), { ...emptyProgress(), ...((data?.data as Progress) ?? {}) });
+    saveProgress(merged);
+    const { error: upErr } = await supabase.from('progress').upsert({ user_id: uid, data: merged, updated_at: new Date().toISOString() });
+    if (upErr) throw upErr;
+    setSyncStatus({ state: 'ok' });
+    return { progress: merged, synced: true };
+  } catch (e) {
+    setSyncStatus({ state: 'error', message: (e as { message?: string })?.message ?? String(e) });
+    return { progress: loadProgress(), synced: false };
+  }
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+let waiters: (() => void)[] = [];
+function runPush() {
+  timer = undefined;
+  const w = waiters; waiters = [];
+  syncProgress().finally(() => w.forEach(r => r()));
+}
 /** Debounced pull → merge → push. Callers must `saveProgress(p)` first; `p` is kept for call-site compatibility. */
 export function pushProgress(_p?: Progress, delay = 0): Promise<void> {
   return new Promise(resolve => {
+    waiters.push(resolve);
     clearTimeout(timer);
-    timer = setTimeout(async () => { await syncProgress(); resolve(); }, delay);
+    timer = setTimeout(runPush, delay);
   });
+}
+/** Run a pending debounced push now (no-op if none). */
+export function flushPendingPush() {
+  if (timer === undefined) return;
+  clearTimeout(timer);
+  runPush();
+}
+// Best effort: don't lose a debounced push when the tab is hidden or closed.
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPendingPush(); });
+  window.addEventListener('pagehide', flushPendingPush);
 }

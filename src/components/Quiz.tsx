@@ -5,7 +5,7 @@ import {
 } from './quiz-logic';
 import { EXAMS, TOPIC_LABELS, type ExamCode } from '../data/exams';
 import ExamSim from './ExamSim';
-import { syncProgress, pushProgress } from './sync';
+import { syncProgress, pushProgress, subscribeSyncStatus, type SyncStatus } from './sync';
 import { loadBank } from './banks';
 
 type Mode = 'practice' | 'exam' | 'wrong' | 'starred';
@@ -30,7 +30,7 @@ function fmt(sec: number) {
 export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Props) {
   const [banks, setBanks] = useState<Record<string, Question[]>>({});
   const [loadError, setLoadError] = useState('');
-  const [syncState, setSyncState] = useState<string>('Đang đồng bộ…');
+  const [syncState, setSyncState] = useState<SyncStatus>({ state: 'syncing' });
   const [simQs, setSimQs] = useState<Question[] | null>(null);
   const [exam, setExam] = useState<ExamCode>(initialExam);
   const [mode, setMode] = useState<Mode>('practice');
@@ -48,14 +48,13 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
 
   useEffect(() => {
     setProgress(loadProgress());
-    syncProgress().then(r => {
-      setProgress(r.progress);
-      setSyncState(r.synced ? 'Tiến độ đã đồng bộ lên tài khoản' : 'Tiến độ đang lưu trên máy này');
-    });
+    syncProgress().then(r => setProgress(r.progress));
+    const unsub = subscribeSyncStatus(setSyncState);
     const p = new URLSearchParams(location.search);
     const e = p.get('exam'); if (e && e in EXAMS) setExam(e as ExamCode);
     const t = p.get('topic'); if (t) setTopic(t);
     const m = p.get('mode'); if (m && ['practice', 'exam', 'wrong', 'starred'].includes(m)) setMode(m as Mode);
+    return unsub;
   }, []);
   useEffect(() => {
     if (!deadline || submitted) return;
@@ -178,7 +177,13 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
         <div className="btn-row">
           <button type="button" className="primary" onClick={start}>Bắt đầu</button>
         </div>
-        <p className="sync" role="status">{syncState}</p>
+        <p className="sync" role="status">
+          {syncState.state === 'syncing' ? 'Đang đồng bộ…'
+            : syncState.state === 'ok' ? 'Đã đồng bộ'
+            : syncState.state === 'error' ? `Lỗi đồng bộ: ${syncState.message ?? ''} — tiến độ vẫn lưu trên máy này`
+            : 'Tiến độ đang lưu trên máy này'}
+          {syncState.state === 'error' && <> <button type="button" onClick={() => syncProgress()}>Thử lại</button></>}
+        </p>
         {progress.exams.filter(x => x.exam === exam).length > 0 && (
           <div className="history"><h4>Lịch sử thi thử</h4><ul>
             {progress.exams.filter(x => x.exam === exam).slice(-5).reverse().map((x, i) =>
