@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { type Question, isCorrect, score } from './quiz-logic';
 import { EXAMS, TOPIC_LABELS } from '../data/exams';
 import { type ExamState, saveExamState, clearExamState } from './exam-state';
@@ -36,6 +36,12 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume, onR
   const [now, setNow] = useState(Date.now());
   const [reviewFilter, setReviewFilter] = useState<'all' | 'marked' | 'unanswered'>('all');
   const [detail, setDetail] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const stemRef = useRef<HTMLDivElement>(null);
+  const endBtnRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const prevPhase = useRef(phase);
+  const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {});
 
   useEffect(() => {
     if (phase === 'intro' || phase === 'report') return;
@@ -67,6 +73,51 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume, onR
   const answered = (x: Question) => (answers[x.id]?.length ?? 0) > 0;
   const unanswered = questions.filter(x => !answered(x)).length;
   const markedCount = questions.filter(x => marked[x.id]).length;
+
+  // Moving between questions: scroll the body to top and focus the stem for screen readers.
+  useEffect(() => {
+    if (phase !== 'test') return;
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+    stemRef.current?.focus({ preventScroll: true });
+  }, [idx, phase]);
+  // Closing the End Exam dialog returns focus to the End Exam button.
+  useEffect(() => {
+    if (prevPhase.current === 'confirm' && phase === 'review') endBtnRef.current?.focus();
+    prevPhase.current = phase;
+  }, [phase]);
+
+  // Keyboard: focus trap + Esc in the dialog; shortcuts in the test phase.
+  keyHandler.current = (e: KeyboardEvent) => {
+    if (phase === 'confirm') {
+      if (e.key === 'Escape') { e.preventDefault(); setPhase('review'); return; }
+      if (e.key !== 'Tab' || !dialogRef.current) return;
+      const els = Array.from(dialogRef.current.querySelectorAll<HTMLElement>('button:not(:disabled)'));
+      if (!els.length) return;
+      const first = els[0], last = els[els.length - 1], cur = document.activeElement;
+      const inside = dialogRef.current.contains(cur);
+      if (e.shiftKey && (cur === first || !inside)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (cur === last || !inside)) { e.preventDefault(); first.focus(); }
+      return;
+    }
+    if (phase !== 'test' || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' ||
+      (t.tagName === 'INPUT' && !['radio', 'checkbox'].includes((t as HTMLInputElement).type)))) return;
+    const k = e.key.toUpperCase();
+    if (k === 'N') { if (idx < questions.length - 1) setIdx(idx + 1); }
+    else if (k === 'P') { if (idx > 0) setIdx(idx - 1); }
+    else if (k === 'M') setMarked({ ...marked, [q.id]: !marked[q.id] });
+    else if (k === 'R') setPhase('review');
+    else if (k.length === 1 && k >= 'A' && k <= 'H' && q.options.some(o => o.key.toUpperCase() === k)) pick(q.options.find(o => o.key.toUpperCase() === k)!.key);
+    else return;
+    e.preventDefault();
+  };
+  useEffect(() => {
+    if (phase !== 'test' && phase !== 'confirm') return;
+    const h = (e: KeyboardEvent) => keyHandler.current(e);
+    document.addEventListener('keydown', h);
+    return () => document.removeEventListener('keydown', h);
+  }, [phase]);
 
   const report = useMemo(() => phase === 'report' ? score(questions, answers) : null, [phase]);
 
@@ -154,11 +205,11 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume, onR
         </div>
         <div className="sim-foot">
           <button type="button" onClick={() => setPhase('test')}>Quay lại câu {idx + 1}</button>
-          <button type="button" className="danger" onClick={() => setPhase('confirm')}>End Exam</button>
+          <button type="button" ref={endBtnRef} className="danger" onClick={() => setPhase('confirm')}>End Exam</button>
         </div>
         {phase === 'confirm' && (
           <div className="sim-modal" role="dialog" aria-modal="true" aria-labelledby="sim-end-title" aria-describedby="sim-end-desc">
-            <div>
+            <div ref={dialogRef}>
               <h3 id="sim-end-title">End Exam</h3>
               <p id="sim-end-desc">Kết thúc bài thi? {unanswered > 0 ? `Còn ${unanswered} câu chưa trả lời. ` : ''}Bạn sẽ không quay lại được.</p>
               <div className="btn-row">
@@ -177,9 +228,9 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume, onR
   return (
     <div className="sim">
       {header}
-      <div className="sim-body">
+      <div className="sim-body" ref={bodyRef}>
         <label className="mark"><input type="checkbox" checked={!!marked[q.id]} onChange={e => setMarked({ ...marked, [q.id]: e.target.checked })} /> <span aria-hidden="true">⚑</span> Mark for Review</label>
-        <div className="stem">{q.stem}</div>
+        <div className="stem" ref={stemRef} tabIndex={-1}>{q.stem}</div>
         <ul className="options sim-options">
           {q.options.map(o => (
             <li key={o.key}>
@@ -199,6 +250,7 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume, onR
           ? <button type="button" className="primary" onClick={() => setIdx(idx + 1)}>Next »</button>
           : <button type="button" className="primary" onClick={() => setPhase('review')}>Finish »</button>}
       </div>
+      <p className="sim-keys">Phím tắt: A–H chọn · N/P câu sau/trước · M đánh dấu · R xem lại</p>
     </div>
   );
 }
