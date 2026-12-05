@@ -61,24 +61,42 @@ export function subscribeSyncStatus(fn: (s: SyncStatus) => void): () => void {
   return () => { listeners.delete(fn); };
 }
 
-/** Pull from the server (if signed in), merge with local, save locally, push the merge back. Every push goes through here. */
+/**
+ * Fold `merged` into whatever is in localStorage *now*, save and return it.
+ * Local writes made while a sync was in flight (e.g. an answer given during the upsert, SYNC-07) carry newer
+ * per-key timestamps, so they win over the older merged snapshot; remote-only keys from `merged` are kept.
+ */
+function settle(merged: Progress | undefined): Progress {
+  if (!merged) return loadProgress();
+  const latest = mergeProgress(loadProgress(), merged);
+  saveProgress(latest);
+  return latest;
+}
+
+/**
+ * Pull from the server (if signed in), merge with local, save locally, push the merge back. Every push goes through here.
+ * The returned `progress` is re-read from localStorage after the last await, so callers can `setProgress(r.progress)`
+ * without overwriting changes saved while the sync was running.
+ */
 export async function syncProgress(): Promise<{ progress: Progress; synced: boolean }> {
   setSyncStatus({ state: 'syncing' });
+  let merged: Progress | undefined;
   try {
     const uid = await userId();
     if (!supabase || !uid) { setSyncStatus({ state: 'idle' }); return { progress: loadProgress(), synced: false }; }
     const { data, error } = await supabase.from('progress').select('data').eq('user_id', uid).maybeSingle();
     if (error) throw error;
     // Read local only after the network round-trip so changes made meanwhile are not lost.
-    const merged = mergeProgress(loadProgress(), { ...emptyProgress(), ...((data?.data as Progress) ?? {}) });
+    merged = mergeProgress(loadProgress(), { ...emptyProgress(), ...((data?.data as Progress) ?? {}) });
     saveProgress(merged);
     const { error: upErr } = await supabase.from('progress').upsert({ user_id: uid, data: merged, updated_at: new Date().toISOString() });
     if (upErr) throw upErr;
     setSyncStatus({ state: 'ok' });
-    return { progress: merged, synced: true };
+    // Changes saved during the upsert are not on the server yet; the caller's pushProgress() for them uploads them.
+    return { progress: settle(merged), synced: true };
   } catch (e) {
     setSyncStatus({ state: 'error', message: (e as { message?: string })?.message ?? String(e) });
-    return { progress: loadProgress(), synced: false };
+    return { progress: settle(merged), synced: false };
   }
 }
 
