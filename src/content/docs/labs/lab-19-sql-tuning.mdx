@@ -1,0 +1,412 @@
+---
+title: "Lab 19 · SQL tuning: SQL Tuning Advisor, SQL profile và Automatic SQL Tuning"
+description: Tạo một câu SQL bị ép plan xấu, đọc plan bằng DBMS_XPLAN, chạy SQL Tuning Advisor bằng DBMS_SQLTUNE, chấp nhận SQL profile hoặc tạo index theo khuyến nghị, so sánh trước/sau và kiểm tra task Automatic SQL Tuning. Khoảng 75 phút.
+sidebar:
+  order: 19
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~75 phút · **Bài học:** [/lessons/ocp/08-sql-tuning/](/lessons/ocp/08-sql-tuning/) · **Chủ đề thi:** 1Z0-083 – Managing Performance: SQL Tuning
+
+## Mục tiêu
+
+- Tạo schema thử nghiệm và một câu SQL "xấu" (hint ép nested loop + full scan) để có thứ cần tune.
+- Tìm `SQL_ID` trong shared pool và đọc execution plan bằng `DBMS_XPLAN.DISPLAY_CURSOR`.
+- Chạy SQL Tuning Advisor thủ công: `DBMS_SQLTUNE.CREATE_TUNING_TASK` → `EXECUTE_TUNING_TASK` → `REPORT_TUNING_TASK`.
+- Áp dụng khuyến nghị: chấp nhận SQL profile (`ACCEPT_SQL_PROFILE`) hoặc tạo index mà advisor đề xuất.
+- So sánh plan, buffer gets và elapsed time trước/sau.
+- Kiểm tra cấu hình và kết quả của task tự động `SYS_AUTO_SQL_TUNING_TASK`.
+
+## Chuẩn bị
+
+- CDB `ORCLCDB`, PDB `ORCLPDB1` đang mở; user `DBA1` (có role DBA) trong ORCLPDB1 như các lab trước. Activity Guide 12c dùng database `orcl`, schema mẫu `SH` và Cloud Control; lab này tự tạo dữ liệu và dùng SQL*Plus thay cho các màn hình EM.
+- SQL Tuning Advisor và SQL profile thuộc **Oracle Tuning Pack** (cần cả Diagnostics Pack). Kiểm tra `CONTROL_MANAGEMENT_PACK_ACCESS` = `DIAGNOSTIC+TUNING` và chỉ dùng trên môi trường có license hoặc môi trường học tập.
+- Dung lượng cần: khoảng 100 MB trong tablespace USERS của ORCLPDB1.
+
+<Aside>
+Bộ script gốc trong `P19/`: `ast_setup.sh` tạo user AST (grant DBA), flush shared pool, tắt autotask bằng tham số ẩn `_enable_automatic_maintenance`, reset task tự động và xóa profile cũ; `ast_bad_sql.sql` là câu truy vấn có hint `USE_NL(s c) FULL(s) FULL(c)` trên `SH.SALES`/`SH.CUSTOMERS`; `ast_workload_stream` chạy câu đó hàng trăm lần (~60 giây); `ast_run.sh` mở maintenance window ngay lập tức để task tự động chạy; `ast_task_report.sh` in báo cáo bằng `DBMS_SQLTUNE.REPORT_AUTO_TUNING_TASK`; `ast_cleanup.sh` bật lại autotask. File `ast_wrkl11g.sh` (~95 KB) là một workload kho dữ liệu kiểu 11g (schema APPS) không cần cho lab này. Ở đây ta không đụng tới tham số ẩn mà dùng API được hỗ trợ.
+</Aside>
+
+## Các bước
+
+### Phần A – Tạo dữ liệu và câu SQL xấu
+
+<Steps>
+
+1. **Tạo user AST và dữ liệu thử nghiệm**
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE USER ast IDENTIFIED BY oracle_4U QUOTA UNLIMITED ON users DEFAULT TABLESPACE users;
+   SQL> GRANT CREATE SESSION, CREATE TABLE TO ast;
+
+   SQL> CREATE TABLE ast.customers AS
+          SELECT level AS cust_id, 'Customer '||level AS cust_name,
+                 MOD(level, 50) AS region_id
+          FROM dual CONNECT BY level <= 50000;
+
+   SQL> CREATE TABLE ast.sales AS
+          SELECT MOD(ROWNUM, 50000) + 1                   AS cust_id,
+                 TRUNC(DBMS_RANDOM.VALUE(1, 10001))       AS prod_id,
+                 TRUNC(DBMS_RANDOM.VALUE(1, 10))          AS quantity_sold,
+                 SYSDATE - MOD(ROWNUM, 365)               AS time_id
+          FROM (SELECT 1 FROM dual CONNECT BY level <= 1000),
+               (SELECT 1 FROM dual CONNECT BY level <= 1000);
+
+   SQL> ALTER TABLE ast.customers ADD CONSTRAINT customers_pk PRIMARY KEY (cust_id);
+   SQL> CREATE INDEX ast.sales_cust_ix ON ast.sales(cust_id);
+   SQL> EXEC DBMS_STATS.GATHER_SCHEMA_STATS('AST')
+   ```
+
+   Kết quả mong đợi (rút gọn):
+
+   ```text
+   User created.
+   Table created.
+   Table created.
+   Table altered.
+   Index created.
+   PL/SQL procedure successfully completed.
+   ```
+
+   Kiểm tra: `SELECT table_name, num_rows FROM dba_tables WHERE owner = 'AST';` cho CUSTOMERS = 50000, SALES = 1000000. Cột `PROD_ID` cố ý **không** có index (dùng ở Phần C).
+
+2. **Xóa profile cũ (nếu chạy lại lab)**
+
+   Tương đương đoạn PL/SQL cuối của `ast_setup.sh`:
+
+   ```sql
+   SQL> BEGIN
+          FOR r IN (SELECT name FROM dba_sql_profiles WHERE sql_text LIKE '%AST_LAB%') LOOP
+            DBMS_SQLTUNE.DROP_SQL_PROFILE(r.name);
+          END LOOP;
+        END;
+        /
+   PL/SQL procedure successfully completed.
+   ```
+
+3. **Chạy workload xấu với user AST**
+
+   Câu truy vấn giống `ast_bad_sql.sql` nhưng trỏ vào bảng tự tạo; chữ `AST_LAB` trong hint chỉ là nhãn để dễ tìm (hint không hợp lệ bị bỏ qua). Dùng `EXECUTE IMMEDIATE` để text SQL giữ nguyên, nhờ đó `SQL_ID` khớp với khi chạy trực tiếp trong SQL*Plus.
+
+   ```sql
+   SQL> CONNECT ast/oracle_4U@localhost:1521/orclpdb1
+   SQL> SET TIMING ON
+   SQL> DECLARE
+          l_sql VARCHAR2(400) := q'[select /*+ USE_NL(s c) FULL(s) FULL(c) AST_LAB */ c.cust_id, sum(s.quantity_sold) from ast.sales s, ast.customers c where s.cust_id = c.cust_id and c.cust_id < 2 group by c.cust_id]';
+          l_id  NUMBER;
+          l_sum NUMBER;
+        BEGIN
+          FOR i IN 1 .. 30 LOOP
+            EXECUTE IMMEDIATE l_sql INTO l_id, l_sum;
+          END LOOP;
+        END;
+        /
+   ```
+
+   Kết quả mong đợi: `PL/SQL procedure successfully completed.` và `Elapsed:` cỡ vài giây (tùy máy). **Ghi lại thời gian này** để so sánh ở bước 9.
+
+</Steps>
+
+### Phần B – Đọc plan và chạy SQL Tuning Advisor
+
+<Steps>
+
+4. **Tìm SQL_ID và thống kê trong shared pool**
+
+   ```sql
+   SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> COL sql_profile FORMAT a25
+   SQL> SELECT sql_id, child_number, plan_hash_value, executions,
+               ROUND(elapsed_time / NULLIF(executions,0) / 1000, 2) AS ms_per_exec,
+               ROUND(buffer_gets  / NULLIF(executions,0))           AS gets_per_exec,
+               sql_profile
+        FROM   v$sql
+        WHERE  sql_text LIKE 'select /*+ USE_NL(s c)%AST_LAB%';
+   ```
+
+   ```text
+   SQL_ID        CHILD_NUMBER PLAN_HASH_VALUE EXECUTIONS MS_PER_EXEC GETS_PER_EXEC SQL_PROFILE
+   ------------- ------------ --------------- ---------- ----------- ------------- -----------
+   7x2k...       0            31415...        30         85.4        3300
+   ```
+
+   Ghi lại `SQL_ID` (của bạn sẽ khác `by9m5m597zh19` trong Activity Guide). Đặt biến cho các bước sau:
+
+   ```sql
+   SQL> VARIABLE sqlid VARCHAR2(13)
+   SQL> EXEC :sqlid := '&sql_id_cua_ban'
+   ```
+
+5. **Xem execution plan bằng DBMS_XPLAN.DISPLAY_CURSOR**
+
+   ```sql
+   SQL> SET LINES 200 PAGES 100
+   SQL> SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(:sqlid, NULL, 'TYPICAL'));
+   ```
+
+   ```text
+   | Id | Operation            | Name      | Rows | Cost (%CPU)|
+   |  0 | SELECT STATEMENT     |           |      |   900 (100)|
+   |  1 |  HASH GROUP BY       |           |    1 |   900   (2)|
+   |  2 |   NESTED LOOPS       |           |   20 |   899   (2)|
+   |* 3 |    TABLE ACCESS FULL | CUSTOMERS |    1 |    60   (2)|
+   |* 4 |    TABLE ACCESS FULL | SALES     |   20 |   839   (2)|
+   Predicate Information: 3 - filter("C"."CUST_ID"<2) ...
+   ```
+
+   Nhận xét: optimizer tuân theo hint, quét toàn bộ 1 triệu dòng SALES dù chỉ cần khoảng 20 dòng, trong khi đã có `SALES_CUST_IX` và `CUSTOMERS_PK`. Tham số thứ hai `NULL` nghĩa là hiển thị mọi child cursor của SQL_ID đó.
+
+6. **Tạo và chạy tuning task**
+
+   ```sql
+   SQL> DECLARE
+          l_task VARCHAR2(64);
+        BEGIN
+          l_task := DBMS_SQLTUNE.CREATE_TUNING_TASK(
+                      sql_id      => :sqlid,
+                      scope       => 'COMPREHENSIVE',
+                      time_limit  => 120,
+                      task_name   => 'AST_LAB_TASK',
+                      description => 'Lab 19 - tune bad SQL');
+          DBMS_OUTPUT.PUT_LINE('Task: ' || l_task);
+        END;
+        /
+   SQL> EXEC DBMS_SQLTUNE.EXECUTE_TUNING_TASK(task_name => 'AST_LAB_TASK')
+
+   SQL> SELECT task_name, status, execution_end FROM dba_advisor_log
+        WHERE  task_name = 'AST_LAB_TASK';
+   ```
+
+   ```text
+   TASK_NAME     STATUS     EXECUTION_END
+   ------------- ---------- -------------------
+   AST_LAB_TASK  COMPLETED  05-DEC-26
+   ```
+
+   `COMPREHENSIVE` cho phép advisor phân tích sâu (kiểm tra thống kê, đề xuất index, tái cấu trúc SQL, tạo SQL profile); `LIMITED` chỉ phân tích nhanh, không đề xuất profile. Nếu bị lâu quá, có thể dừng bằng `DBMS_SQLTUNE.INTERRUPT_TUNING_TASK` (tương tự `ast_interrupt_task.sh`).
+
+7. **Đọc báo cáo của advisor**
+
+   ```sql
+   SQL> SET LONG 1000000 LONGCHUNKSIZE 1000 LINES 200 PAGES 0
+   SQL> SELECT DBMS_SQLTUNE.REPORT_TUNING_TASK('AST_LAB_TASK') FROM dual;
+   ```
+
+   ```text
+   FINDINGS SECTION (1 finding)
+   1- SQL Profile Finding (see explain plans section below)
+     A potentially better execution plan was found for this statement.
+     Recommendation (estimated benefit: 99.%)
+     - Consider accepting the recommended SQL profile.
+       execute dbms_sqltune.accept_sql_profile(task_name => 'AST_LAB_TASK',
+               task_owner => 'DBA1', replace => TRUE);
+     Validation results
+                          Original Plan  With SQL Profile  % Improved
+       Elapsed Time (s):      .085          .0002          99.7 %
+       Buffer Gets:           3300            8            99.7 %
+   EXPLAIN PLANS SECTION
+   1- Original With Adjusted Cost ... TABLE ACCESS FULL | SALES
+   2- Using SQL Profile ... INDEX RANGE SCAN | SALES_CUST_IX
+   ```
+
+   Điểm cần đọc: loại finding (Statistics / SQL Profile / Index / Restructure SQL / Alternative Plan), mức lợi ích ước tính, phần **Validation results** (advisor đã thực sự chạy thử cả hai plan) và hai plan so sánh. Có thể lấy luôn script khuyến nghị bằng `SELECT DBMS_SQLTUNE.SCRIPT_TUNING_TASK('AST_LAB_TASK') FROM dual;`.
+
+</Steps>
+
+### Phần C – Áp dụng khuyến nghị và so sánh
+
+<Steps>
+
+8. **Chấp nhận SQL profile**
+
+   ```sql
+   SQL> EXEC DBMS_SQLTUNE.ACCEPT_SQL_PROFILE(task_name => 'AST_LAB_TASK', name => 'AST_LAB_PROFILE', force_match => TRUE)
+
+   SQL> SELECT name, type, status, force_matching FROM dba_sql_profiles
+        WHERE  name = 'AST_LAB_PROFILE';
+   ```
+
+   ```text
+   NAME             TYPE    STATUS   FOR
+   ---------------- ------- -------- ---
+   AST_LAB_PROFILE  MANUAL  ENABLED  YES
+   ```
+
+   SQL profile không sửa câu SQL: nó lưu thêm thông tin (hệ số điều chỉnh cardinality, và với câu có hint thì kèm chỉ thị bỏ qua hint nhúng) để optimizer tự chọn plan tốt hơn. `force_match => TRUE` cho phép profile áp dụng cả khi literal khác nhau. `TYPE = MANUAL` vì do ta chấp nhận; profile do task tự động tạo sẽ là `AUTO`.
+
+9. **Chạy lại workload và so sánh**
+
+   Chạy lại khối PL/SQL ở bước 3 (với user AST, `SET TIMING ON`). Sau đó, với DBA1:
+
+   ```sql
+   SQL> SELECT child_number, plan_hash_value, executions,
+               ROUND(elapsed_time / NULLIF(executions,0) / 1000, 2) AS ms_per_exec,
+               ROUND(buffer_gets  / NULLIF(executions,0))           AS gets_per_exec,
+               sql_profile
+        FROM   v$sql WHERE sql_id = :sqlid;
+   SQL> SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(:sqlid, NULL, 'TYPICAL'));
+   ```
+
+   ```text
+   CHILD PLAN_HASH_VALUE EXECUTIONS MS_PER_EXEC GETS_PER_EXEC SQL_PROFILE
+   ----- --------------- ---------- ----------- ------------- ---------------
+   1     27182...        30         .15         8             AST_LAB_PROFILE
+
+   |  2 |   NESTED LOOPS                 |               |
+   |  3 |    INDEX UNIQUE SCAN           | CUSTOMERS_PK  |
+   |  4 |    TABLE ACCESS BY INDEX ROWID | SALES         |
+   |* 5 |     INDEX RANGE SCAN           | SALES_CUST_IX |
+   Note
+   -----
+      - SQL profile AST_LAB_PROFILE used for this statement
+   ```
+
+   Kiểm tra: `PLAN_HASH_VALUE` đổi, phần `Note` ghi profile được dùng, elapsed của cả khối giảm từ vài giây xuống dưới một giây. Child cursor cũ (plan cũ) có thể vẫn còn trong shared pool cho tới khi bị đẩy ra; nếu câu lệnh chưa được parse lại, chạy thêm một lần nữa.
+
+10. **(Biến thể) Tạo index theo khuyến nghị của advisor**
+
+    Câu này lọc trên `PROD_ID`, cột không có index:
+
+    ```sql
+    SQL> CONNECT ast/oracle_4U@localhost:1521/orclpdb1
+    SQL> SELECT /* AST_LAB_IDX */ COUNT(*), SUM(quantity_sold) FROM ast.sales WHERE prod_id = 777;
+
+    SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+    SQL> VARIABLE sqlid2 VARCHAR2(13)
+    SQL> BEGIN
+           SELECT sql_id INTO :sqlid2 FROM v$sql
+           WHERE sql_text LIKE 'SELECT /* AST_LAB_IDX */%' AND ROWNUM = 1;
+         END;
+         /
+    SQL> DECLARE l_task VARCHAR2(64);
+         BEGIN
+           l_task := DBMS_SQLTUNE.CREATE_TUNING_TASK(sql_id => :sqlid2, task_name => 'AST_LAB_IDX_TASK');
+           DBMS_SQLTUNE.EXECUTE_TUNING_TASK('AST_LAB_IDX_TASK');
+         END;
+         /
+    SQL> SELECT DBMS_SQLTUNE.REPORT_TUNING_TASK('AST_LAB_IDX_TASK') FROM dual;
+    ```
+
+    ```text
+    1- Index Finding (see explain plans section below)
+      The execution plan of this statement can be improved by creating one or more indices.
+      Recommendation (estimated benefit: 98.%)
+      - Consider running the Access Advisor to improve the physical schema design
+        or creating the recommended index.
+        create index AST.IDX$$_00A10001 on AST.SALES("PROD_ID");
+    ```
+
+    Tạo index với tên có ý nghĩa thay cho tên tự sinh, rồi chạy lại câu truy vấn và xem plan:
+
+    ```sql
+    SQL> CREATE INDEX ast.sales_prod_ix ON ast.sales(prod_id);
+    SQL> SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(:sqlid2, NULL, 'BASIC'));
+    ```
+
+    Kiểm tra: plan chuyển từ `TABLE ACCESS FULL SALES` sang `INDEX RANGE SCAN SALES_PROD_IX`. Lưu ý advisor chỉ đánh giá **một** câu SQL; trước khi tạo index trên production nên cân nhắc ảnh hưởng tới DML và các câu khác (SQL Access Advisor xét cả workload).
+
+</Steps>
+
+### Phần D – Automatic SQL Tuning
+
+<Steps>
+
+11. **Kiểm tra client tự động và tham số của task**
+
+    ```sql
+    SQL> CONNECT / AS SYSDBA
+    SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+    SQL> SELECT client_name, status FROM dba_autotask_client;
+
+    SQL> SELECT parameter_name, parameter_value FROM dba_advisor_parameters
+         WHERE  task_name = 'SYS_AUTO_SQL_TUNING_TASK'
+         AND    parameter_name IN ('ACCEPT_SQL_PROFILES','MAX_AUTO_SQL_PROFILES','LOCAL_TIME_LIMIT','TIME_LIMIT');
+    ```
+
+    ```text
+    CLIENT_NAME                          STATUS
+    ------------------------------------ --------
+    auto optimizer stats collection      ENABLED
+    auto space advisor                   ENABLED
+    sql tuning advisor                   ENABLED
+
+    PARAMETER_NAME          PARAMETER_VALUE
+    ----------------------- ---------------
+    ACCEPT_SQL_PROFILES     FALSE
+    ...
+    ```
+
+    Task tự động chạy trong maintenance window hằng đêm, chọn các câu SQL tải cao từ AWR, tune và (nếu `ACCEPT_SQL_PROFILES = TRUE`) tự chấp nhận profile khi lợi ích đủ lớn. Mặc định chỉ đưa ra khuyến nghị.
+
+    <Aside>
+    Activity Guide bật "Automatic Implementation of SQL Profiles" trong Cloud Control rồi chạy `ast_run.sh` để mở maintenance window ngay. Trên 19c, cấu hình tương đương bằng API là `DBMS_AUTO_SQLTUNE.SET_AUTO_TUNING_TASK_PARAMETER`. Nếu `DBA_AUTOTASK_CLIENT` trong PDB không có dòng `sql tuning advisor`, hãy kiểm tra ở `CDB$ROOT`: hành vi autotask theo container có khác nhau giữa các bản 12c/19c, nên xác nhận trên môi trường của bạn.
+    </Aside>
+
+12. **Bật/tắt tự động chấp nhận profile và xem báo cáo**
+
+    ```sql
+    SQL> EXEC DBMS_AUTO_SQLTUNE.SET_AUTO_TUNING_TASK_PARAMETER('ACCEPT_SQL_PROFILES', 'TRUE')
+
+    SQL> ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS';
+    SQL> SELECT execution_name, status, execution_start FROM dba_advisor_executions
+         WHERE  task_name = 'SYS_AUTO_SQL_TUNING_TASK' ORDER BY execution_start;
+
+    SQL> SET LONG 1000000 LONGCHUNKSIZE 1000 PAGES 0 LINES 200
+    SQL> SELECT DBMS_AUTO_SQLTUNE.REPORT_AUTO_TUNING_TASK FROM dual;
+    ```
+
+    Kết quả mong đợi: danh sách `EXEC_nn` đã chạy (có thể trống nếu database mới tạo và chưa qua maintenance window nào), và báo cáo cùng khung với bước 7 nhưng có nhiều câu SQL ứng viên. Profile do task tự tạo có tên dạng `SYS_SQLPROF_...` và `TYPE = 'AUTO'` trong `DBA_SQL_PROFILES`.
+
+    (Tùy chọn, không phải chờ tới đêm) Chạy task ngay với SYS:
+
+    ```sql
+    SQL> EXEC DBMS_AUTO_SQLTUNE.EXECUTE_AUTO_TUNING_TASK
+    ```
+
+    Câu SQL chỉ là ứng viên nếu nó nằm trong top SQL của AWR; với workload nhỏ của lab có thể task không chọn câu nào. Đây là lý do Activity Guide tạo snapshot AWR trước và sau workload.
+
+13. **Tắt/bật client Automatic SQL Tuning (thay cho Practice 19-1 bước 9)**
+
+    ```sql
+    SQL> EXEC DBMS_AUTO_TASK_ADMIN.DISABLE(client_name => 'sql tuning advisor', operation => NULL, window_name => NULL)
+    SQL> SELECT client_name, status FROM dba_autotask_client WHERE client_name = 'sql tuning advisor';
+    SQL> EXEC DBMS_AUTO_TASK_ADMIN.ENABLE(client_name => 'sql tuning advisor', operation => NULL, window_name => NULL)
+    ```
+
+    Kiểm tra: STATUS chuyển `DISABLED` rồi `ENABLED`.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+- `DBA_SQL_PROFILES` có `AST_LAB_PROFILE` (ENABLED) và `V$SQL.SQL_PROFILE` của câu xấu hiển thị tên profile.
+- Plan của câu xấu chuyển từ hai `TABLE ACCESS FULL` sang `INDEX UNIQUE SCAN` + `INDEX RANGE SCAN`; buffer gets mỗi lần chạy giảm hàng trăm lần.
+- Index `SALES_PROD_IX` tồn tại và được dùng cho câu `AST_LAB_IDX`.
+- Client `sql tuning advisor` ở trạng thái ENABLED khi kết thúc.
+
+## Dọn dẹp
+
+<Aside type="caution">
+`DROP USER ... CASCADE` xóa toàn bộ dữ liệu của AST. Chỉ chạy trong ORCLPDB1 của môi trường lab.
+</Aside>
+
+```sql
+SQL> CONNECT / AS SYSDBA
+SQL> ALTER SESSION SET CONTAINER = ORCLPDB1;
+SQL> EXEC DBMS_SQLTUNE.DROP_SQL_PROFILE('AST_LAB_PROFILE')
+SQL> EXEC DBMS_SQLTUNE.DROP_TUNING_TASK('AST_LAB_TASK')
+SQL> EXEC DBMS_SQLTUNE.DROP_TUNING_TASK('AST_LAB_IDX_TASK')
+SQL> EXEC DBMS_AUTO_SQLTUNE.SET_AUTO_TUNING_TASK_PARAMETER('ACCEPT_SQL_PROFILES', 'FALSE')
+SQL> EXEC DBMS_AUTO_TASK_ADMIN.ENABLE(client_name => 'sql tuning advisor', operation => NULL, window_name => NULL)
+SQL> DROP USER ast CASCADE;
+```
+
+Tuning task được tạo bởi DBA1, nên nếu `DROP_TUNING_TASK` báo không tìm thấy task, hãy chạy hai lệnh đó khi kết nối bằng DBA1. Nếu bước 12 đã tạo profile `SYS_SQLPROF_...` trên câu AST, xóa bằng vòng lặp ở bước 2.
+
+## Câu hỏi suy ngẫm
+
+- SQL profile khác SQL plan baseline (SPM) và hint ở điểm nào? Khi nào nên chọn cái nào?
+- Vì sao advisor vẫn tìm được plan dùng index dù câu SQL có hint `FULL`? Điều đó nói gì về rủi ro khi hard-code hint trong ứng dụng?
+- Khi bật `ACCEPT_SQL_PROFILES = TRUE` trên production, bạn cần theo dõi gì để tránh plan bị thay đổi ngoài ý muốn?
+- Vì sao Automatic SQL Tuning chỉ xét các câu SQL tải cao trong AWR mà không tune mọi câu?
