@@ -25,10 +25,10 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | C-LAB-19 | DBA | Lab 19 SQL tuning | Xong |
 | C-LAB-20 | DBA | Lab 20 Resource Manager | Xong |
 | C-LAB-21 | DBA | Lab 21 Scheduler | Xong |
-| C-LAB-22 | DBA | Lab PDB | Chờ |
-| C-LAB-23 | DBA | Lab monitor hằng ngày | Chờ |
+| C-LAB-22 | DBA | Lab PDB | Xong |
+| C-LAB-23 | DBA | Lab monitor hằng ngày | Xong |
 | C-TUN-02 | DBA | Tuning tham số bộ nhớ | Xong |
-| C-TUN-03 | DBA | Tuning phần cứng & OS | Chờ |
+| C-TUN-03 | DBA | Tuning phần cứng & OS | Xong |
 | C-TUN-04 | DBA | Đọc AWR/ASH/ADDM | Chờ |
 | C-TUN-05 | DBA | Wait events | Chờ |
 | C-GLO-01 | DBA | Thuật ngữ A-M | Chờ |
@@ -45,7 +45,7 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | --- | --- | --- | --- |
 | D-01 | Dev | Xóa dist/dump khi build local + CI quét nội dung | Xong |
 | D-02 | Dev | Siết RLS (email_confirmed_at, revoke anon) | Xong |
-| D-03 | Dev | Đồng bộ: bỏ tích/bỏ sao không bị hồi lại; Roadmap/Today đồng bộ khi mở | Chờ |
+| D-03 | Dev | Đồng bộ: bỏ tích/bỏ sao không bị hồi lại; Roadmap/Today đồng bộ khi mở | Xong |
 | D-04 | Dev | Đẩy tiến độ khi rời trang, báo lỗi đồng bộ | Chờ |
 | D-05 | Dev | Thi mô phỏng không mất bài khi tải lại trang | Chờ |
 | D-06 | Dev | Đề thi chia theo chủ đề | Chờ |
