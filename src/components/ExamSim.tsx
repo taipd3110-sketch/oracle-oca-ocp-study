@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { type Question, isCorrect, score } from './quiz-logic';
 import { EXAMS, TOPIC_LABELS } from '../data/exams';
+import { type ExamState, saveExamState, clearExamState } from './exam-state';
 
 /** Full-screen exam simulation modelled on a test-centre UI:
  *  timer, question N of M, Mark for Review, review screen, end-exam confirmation,
@@ -10,6 +11,8 @@ interface Props {
   questions: Question[];
   onFinish: (answers: Record<string, string[]>) => void;
   onExit: () => void;
+  /** Saved in-progress exam to continue (same questions, original end time). */
+  resume?: ExamState | null;
 }
 
 function fmt(sec: number) {
@@ -17,13 +20,13 @@ function fmt(sec: number) {
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
+export default function ExamSim({ exam, questions, onFinish, onExit, resume }: Props) {
   const cfg = EXAMS[exam];
-  const [phase, setPhase] = useState<'intro' | 'test' | 'review' | 'confirm' | 'report'>('intro');
-  const [idx, setIdx] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, string[]>>({});
-  const [marked, setMarked] = useState<Record<string, boolean>>({});
-  const [end, setEnd] = useState(0);
+  const [phase, setPhase] = useState<'intro' | 'test' | 'review' | 'confirm' | 'report'>(resume?.phase ?? 'intro');
+  const [idx, setIdx] = useState(resume?.idx ?? 0);
+  const [answers, setAnswers] = useState<Record<string, string[]>>(resume?.answers ?? {});
+  const [marked, setMarked] = useState<Record<string, boolean>>(resume?.marked ?? {});
+  const [end, setEnd] = useState(resume?.end ?? 0);
   const [now, setNow] = useState(Date.now());
   const [reviewFilter, setReviewFilter] = useState<'all' | 'marked' | 'unanswered'>('all');
   const [detail, setDetail] = useState(false);
@@ -35,9 +38,16 @@ export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
   }, [phase]);
   const left = Math.max(0, Math.round((end - now) / 1000));
   useEffect(() => { if (end && left === 0 && phase !== 'report') finish(); }, [left]);
+  // Persist the running exam on every change so a reload can resume it (US-38).
+  useEffect(() => {
+    if (phase === 'report') { clearExamState(); return; }
+    if (phase === 'intro' || !end || left === 0) return;
+    saveExamState({ exam, ids: questions.map(x => x.id), answers, marked, end, idx, phase: phase === 'test' ? 'test' : 'review' });
+  }, [phase, idx, answers, marked, end]);
 
   function begin() { setEnd(Date.now() + cfg.minutes * 60_000); setNow(Date.now()); setPhase('test'); }
-  function finish() { setPhase('report'); onFinish(answers); }
+  function finish() { clearExamState(); setPhase('report'); onFinish(answers); }
+  function exit() { clearExamState(); onExit(); }
 
   const q = questions[idx];
   const need = (q: Question) => Math.max(1, q.answer.length);
@@ -66,7 +76,7 @@ export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
       </ul>
       <div className="btn-row">
         <button type="button" className="primary" onClick={begin}>Bắt đầu thi</button>
-        <button type="button" onClick={onExit}>Hủy</button>
+        <button type="button" onClick={exit}>Hủy</button>
       </div>
     </div>
   );
@@ -84,7 +94,7 @@ export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
         </tbody></table></div>
         <div className="btn-row">
           <button type="button" aria-expanded={detail} onClick={() => setDetail(!detail)}>{detail ? 'Ẩn' : 'Xem'} chi tiết từng câu</button>
-          <button type="button" className="primary" onClick={onExit}>Về màn hình chọn</button>
+          <button type="button" className="primary" onClick={exit}>Về màn hình chọn</button>
         </div>
         {detail && <ol className="review">{questions.map(x => {
           const ok = isCorrect(x, answers[x.id] ?? []);

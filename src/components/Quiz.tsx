@@ -7,6 +7,7 @@ import { EXAMS, TOPIC_LABELS, type ExamCode } from '../data/exams';
 import ExamSim from './ExamSim';
 import { syncProgress, pushProgress, subscribeSyncStatus, type SyncStatus } from './sync';
 import { loadBank } from './banks';
+import { type ExamState, loadExamState, clearExamState, secondsLeft, isExpired, rebuildQuestions } from './exam-state';
 
 type Mode = 'practice' | 'exam' | 'wrong' | 'starred';
 
@@ -32,6 +33,8 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
   const [loadError, setLoadError] = useState('');
   const [syncState, setSyncState] = useState<SyncStatus>({ state: 'syncing' });
   const [simQs, setSimQs] = useState<Question[] | null>(null);
+  const [simResume, setSimResume] = useState<ExamState | null>(null);
+  const [savedExam, setSavedExam] = useState<ExamState | null>(null);
   const [exam, setExam] = useState<ExamCode>(initialExam);
   const [mode, setMode] = useState<Mode>('practice');
   const [topic, setTopic] = useState(initialTopic);
@@ -54,6 +57,8 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     const e = p.get('exam'); if (e && e in EXAMS) setExam(e as ExamCode);
     const t = p.get('topic'); if (t) setTopic(t);
     const m = p.get('mode'); if (m && ['practice', 'exam', 'wrong', 'starred'].includes(m)) setMode(m as Mode);
+    const saved = loadExamState();
+    if (saved && saved.exam in EXAMS) { setSavedExam(saved); setExam(saved.exam as ExamCode); }
     return unsub;
   }, []);
   useEffect(() => {
@@ -88,6 +93,7 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     if (mode === 'wrong') qs = qs.filter(q => progress.wrong[q.id]);
     if (mode === 'starred') qs = qs.filter(q => progress.starred[q.id]);
     if (mode === 'exam') {
+      clearExamState(); setSavedExam(null); setSimResume(null);
       setSimQs(buildExam(qs, EXAMS[exam].questions));
       return;
     } else {
@@ -126,12 +132,20 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     persist(p);
   }
 
+  function resumeSaved() {
+    if (!savedExam) return;
+    const qs = rebuildQuestions(savedExam.ids, banks[savedExam.exam] ?? []);
+    if (!qs) { discardSaved(); return; }
+    setExam(savedExam.exam as ExamCode); setSimResume(savedExam); setSimQs(qs); setSavedExam(null);
+  }
+  function discardSaved() { clearExamState(); setSavedExam(null); }
+
   function toggleStar(q: Question) {
     persist(toggleStarred(progress, q.id));
   }
 
   if (simQs) {
-    return <ExamSim exam={exam} questions={simQs} onFinish={finishSim} onExit={() => { setSimQs(null); setStarted(false); }} />;
+    return <ExamSim exam={exam} questions={simQs} resume={simResume} onFinish={finishSim} onExit={() => { clearExamState(); setSimQs(null); setSimResume(null); setStarted(false); }} />;
   }
 
   if (!bank.length) {
@@ -147,6 +161,17 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     const starCount = bank.filter(q => progress.starred[q.id]).length;
     return (
       <div className="quiz-card quiz-setup">
+        {savedExam && banks[savedExam.exam] && (
+          <div className="resume-exam" role="status">
+            <p>Bạn có bài thi mô phỏng {EXAMS[savedExam.exam as ExamCode].title} chưa nộp.</p>
+            <div className="btn-row">
+              <button type="button" className="primary" onClick={resumeSaved}>{isExpired(savedExam)
+                ? 'Tiếp tục bài thi đang làm (đã hết giờ, xem kết quả)'
+                : `Tiếp tục bài thi đang làm (còn ${fmt(secondsLeft(savedExam))})`}</button>
+              <button type="button" onClick={discardSaved}>Bỏ bài thi này</button>
+            </div>
+          </div>
+        )}
         <label>Mã thi
           <select value={exam} onChange={e => setExam(e.target.value as ExamCode)}>
             {Object.entries(EXAMS).map(([k, v]) => <option key={k} value={k}>[{v.track}] {v.title}{banks[k] ? ` · ${banks[k].length} câu` : ''}</option>)}
