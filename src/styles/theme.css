@@ -135,6 +135,7 @@ site-search button { border-radius: var(--radius-pill); }
 .badge.warn { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
 .badge-ai { color: #fff; border: 0; background: linear-gradient(90deg, #0b5fa5, #0e7490); letter-spacing: .04em; cursor: help; }
 .badge-reviewed { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
+:root[data-theme='light'] .badge-reviewed { color: #0d6a31; } /* BUG-T07-01: AA contrast on --ok-bg */
 
 .progress { height: 6px; background: var(--border); border-radius: var(--radius-pill); overflow: hidden; }
 .progress > div { height: 100%; background: linear-gradient(90deg, var(--sl-color-accent), var(--accent)); border-radius: inherit; transition: width .3s var(--ease); }

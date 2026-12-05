@@ -88,15 +88,27 @@
 #starlight__sidebar a.done > span:first-child { color: var(--text-muted); }
 
 /* ===== Pagination → Bài trước / Bài tiếp buttons ===== */
-.pagination-links { gap: var(--space-3, 12px); margin-top: var(--space-6, 32px); }
+/* The override Pagination.astro drops Starlight's scoped grid layout, so define it here:
+ * a clean auto-fit row that wraps to one column below ~18rem, no overlap. */
+.pagination-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: var(--space-3, 12px);
+  margin-top: var(--space-6, 32px);
+}
 .pagination-links a {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm, 6px);
   padding: 12px 16px;
   box-shadow: none;
   color: var(--sl-color-white);
+  overflow-wrap: anywhere;
   transition: border-color var(--dur, .18s) var(--ease, ease), background-color var(--dur, .18s) var(--ease, ease);
 }
+.pagination-links a[rel="next"] { justify-content: flex-end; text-align: end; flex-direction: row-reverse; }
 .pagination-links a:hover { border-color: var(--sl-color-accent); background: var(--surface-2); }
 .pagination-links a[rel="next"] {
   background: var(--btn-primary-bg);

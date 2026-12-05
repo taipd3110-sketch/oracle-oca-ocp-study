@@ -54,3 +54,18 @@
 | ID | Mức | Mô tả | Chủ | Gợi ý file |
 |---|---|---|---|---|
 | BUG-T03-01 | Thấp | Tích đủ 30/30, TodayCard vẫn hiện "Ngày 30" và "Mở ngày 30 →", không báo hoàn thành (RM-09) | Dev | `src/components/TodayCard.tsx` |
+
+## UX-03b-7 QA giao diện ocean + sửa pagination
+
+**Ngày chạy:** 2026-12-05. QA 4 màn (trang chủ, khóa học, bài học, luyện thi) sau khi áp UI ocean (UX-03b-1..6), kèm sửa 1 lỗi cosmetic. Chỉ sửa CSS (layout pagination); còn lại chỉ báo cáo. Chưa commit. Chi tiết: `docs/reports/ux-03b-7.md`.
+
+- **Build + link (cả 2 base):** `npm run build` mặc định và `BASE_PATH=/oracle-oca-ocp-study/` đều OK (82 trang); `npm run check:links` **0 link hỏng** cả hai (82 HTML, 10 594 link, 47 roadmap). `npm test` 62/62, `npx tsc --noEmit` sạch. Không còn dump/`1z0-*.json` trong `dist`.
+- **Bàn phím:** chip lọc trang chủ, nút accordion + checkbox khóa học, tab + "đánh dấu xong" bài học, đáp án + "Kiểm tra" luyện tập, "Bắt đầu thi" thi mô phỏng — đều tới được và thao tác được bằng phím, có focus ring rõ. Quiz/thi test trên `astro dev` (có `public/dump/`); bản build production đã strip dump nên trang luyện thi hiện trạng thái "chưa có ngân hàng" (đúng thiết kế).
+- **Tương phản (sáng + tối):** chữ nội dung, nút chính, chip, badge đều đạt AA, trừ `.badge-reviewed` ở theme sáng ~4.43:1 (hơi dưới 4.5) → BUG-T07-01.
+- **Ảnh chụp:** 16 ảnh (4 màn × desktop/mobile × sáng/tối) ghi đè vào `/mnt/project-files/Project/ui-demo/applied/`. Không cuộn ngang ở 390px (overflow 0px mọi màn). Lỗi pagination đã sửa.
+
+**Sửa pagination:** override `src/components/overrides/Pagination.astro` bỏ `<style>` scoped của Starlight (nơi đặt `display:grid`), nên `.pagination-links` không có layout và 2 link chồng lên nhau. Thêm lại grid + flex trong `src/styles/lesson.css` (dùng token spacing, không đụng token màu): desktop 2 nút 1 hàng, mobile xuống 1 cột, không chồng.
+
+| ID | Mức | Mô tả | Chủ | Gợi ý file |
+|---|---|---|---|---|
+| BUG-T07-01 | Thấp | Theme sáng: `.badge-reviewed` (xanh `--ok` trên nền `--ok-bg`) ~4.43:1, hơi dưới AA 4.5. Theme tối ổn. | Dev | `src/styles/theme.css` L137 (chỉnh `--ok` hoặc `--ok-bg` ở `[data-theme='light']`) |
