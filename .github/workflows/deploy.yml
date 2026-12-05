@@ -36,7 +36,9 @@ jobs:
         run: npm run build
       - name: Guard against leaking question banks
         run: |
+          if find dist -type d -name dump | grep -q .; then echo "dump/ dir found in dist/"; exit 1; fi
           if find dist -name '1z0-*.json' | grep -q .; then echo "Question bank found in dist/"; exit 1; fi
+          if grep -rlF '"sources":[{"source"' dist; then echo "Question bank content found in dist/"; exit 1; fi
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:

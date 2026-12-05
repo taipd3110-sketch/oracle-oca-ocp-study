@@ -3,6 +3,14 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import react from '@astrojs/react';
 import rehypeBase from './src/plugins/rehype-base.mjs';
+import { rmSync } from 'node:fs';
+
+/** public/dump/ is for local dev only: never ship question banks in dist/.
+ * @type {import('astro').AstroIntegration} */
+const stripDump = {
+  name: 'strip-dump',
+  hooks: { 'astro:build:done': ({ dir }) => rmSync(new URL('dump/', dir), { recursive: true, force: true }) },
+};
 
 const BASE = process.env.BASE_PATH ?? '/';
 
@@ -13,6 +21,7 @@ export default defineConfig({
   markdown: { rehypePlugins: [[rehypeBase, BASE]] },
   integrations: [
     react(),
+    stripDump,
     starlight({
       title: 'Oracle DBA Study',
       description: 'Lộ trình 30 ngày ôn thi OCA/OCP Oracle 19c, lab và sổ tay DBA',
