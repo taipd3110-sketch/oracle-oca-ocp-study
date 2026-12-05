@@ -1,0 +1,399 @@
+---
+title: "Lab 20 · Database Resource Manager: consumer group, plan, directive và CDB plan"
+description: Tạo consumer group, map user vào group, xây resource plan với directive CPU, active session pool, max idle và tự động chuyển group, kích hoạt plan trong PDB, kiểm thử bằng hai session, giám sát bằng V$RSRC_* rồi thêm CDB resource plan chia shares cho PDB. Khoảng 70 phút.
+sidebar:
+  order: 20
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~70 phút · **Bài học:** [/lessons/ocp/09-resource-manager-scheduler/](/lessons/ocp/09-resource-manager-scheduler/) · **Chủ đề thi:** 1Z0-083 – Managing Resources: Database Resource Manager
+
+## Mục tiêu
+
+- Hiểu vòng đời **pending area**: create → thay đổi → validate → submit (hoặc clear).
+- Tạo consumer group `OLTP_GRP`, `BATCH_GRP` và map user theo thuộc tính `ORACLE_USER`.
+- Tạo plan `DAYTIME_PLAN` với directive: CPU `MGMT_P1`, active session pool + queue timeout, `MAX_IDLE_TIME`, tự chuyển sang `LOW_GROUP` khi chạy quá lâu hoặc đọc quá nhiều I/O.
+- Kích hoạt plan bằng tham số `RESOURCE_MANAGER_PLAN` ở cấp PDB và kiểm chứng bằng hai session song song.
+- Giám sát bằng `V$SESSION`, `V$RSRC_SESSION_INFO`, `V$RSRC_CONSUMER_GROUP`, `V$RSRC_PLAN`.
+- Tạo nhanh một CDB resource plan chia `SHARES` và `UTILIZATION_LIMIT` cho PDB.
+
+## Chuẩn bị
+
+- CDB `ORCLCDB`, PDB `ORCLPDB1` đang mở; user `DBA1` (role DBA, đã có quyền `ADMINISTER RESOURCE MANAGER`) trong ORCLPDB1 như các lab trước.
+- Ba cửa sổ terminal với OS user `oracle`: **MON** (DBA1 giám sát), **S1** và **S2** (session thử nghiệm).
+- Activity Guide 12c dùng database `orcl`, user mẫu HR/SCOTT/PM/OE và Cloud Control: tạo group APPUSER, clone `DEFAULT_PLAN` thành `NEW_DEFAULT_PLAN`, chia CPU level 3 (60/40) rồi kích hoạt qua EM. Lab này làm toàn bộ bằng `DBMS_RESOURCE_MANAGER` trong SQL*Plus, tự tạo user riêng và chạy plan ở cấp PDB (khái niệm mới từ 12c, vẫn dùng nguyên trên 19c).
+
+<Aside>
+**Giới hạn của PDB resource plan:** chỉ một level CPU (`MGMT_P1`, không dùng `MGMT_P2..P8`), không có subplan, tối đa 8 consumer group. Plan trong lab này tuân thủ cả ba điều đó. Phân bổ CPU nhiều level như bài 12c (level 3: 60/40) chỉ làm được trong non-CDB; ở CDB$ROOT thì dùng CDB plan (Phần C).
+</Aside>
+
+## Các bước
+
+### Phần A – Tạo user, consumer group và mapping
+
+<Steps>
+
+1. **Tạo hai user thử nghiệm trong ORCLPDB1** (cửa sổ MON)
+
+   ```sql
+   $ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE USER rm_oltp  IDENTIFIED BY oracle_4U;
+   SQL> CREATE USER rm_batch IDENTIFIED BY oracle_4U;
+   SQL> GRANT CREATE SESSION TO rm_oltp, rm_batch;
+   SQL> SET SQLPROMPT "MON> "
+   ```
+
+   Kết quả mong đợi: `User created.` hai lần, `Grant succeeded.`
+
+   Kiểm tra: `SELECT username, initial_rsrc_consumer_group FROM dba_users WHERE username LIKE 'RM\_%' ESCAPE '\';` → cả hai đang ở `DEFAULT_CONSUMER_GROUP`.
+
+2. **Xem trạng thái hiện tại của Resource Manager**
+
+   ```sql
+   MON> SHOW PARAMETER resource_manager_plan
+   MON> SELECT name, is_top_plan, cpu_managed FROM v$rsrc_plan;
+   MON> SELECT consumer_group, mandatory FROM dba_rsrc_consumer_groups ORDER BY 1;
+   ```
+
+   Kết quả mong đợi (rút gọn): tham số thường rỗng ở PDB; danh sách group có sẵn gồm `SYS_GROUP`, `OTHER_GROUPS`, `LOW_GROUP`, `DEFAULT_CONSUMER_GROUP`, `BATCH_GROUP`, `INTERACTIVE_GROUP`… Group `MANDATORY = YES` (như `OTHER_GROUPS`) không xóa được.
+
+3. **Tạo pending area và hai consumer group**
+
+   Mọi thay đổi cấu hình (group, plan, directive, mapping) phải nằm trong pending area: một vùng nháp chỉ có hiệu lực khi submit.
+
+   ```sql
+   MON> BEGIN
+     2    DBMS_RESOURCE_MANAGER.CLEAR_PENDING_AREA;
+     3    DBMS_RESOURCE_MANAGER.CREATE_PENDING_AREA;
+     4    DBMS_RESOURCE_MANAGER.CREATE_CONSUMER_GROUP(
+     5      consumer_group => 'OLTP_GRP',
+     6      comment        => 'Giao dich ngan, uu tien cao');
+     7    DBMS_RESOURCE_MANAGER.CREATE_CONSUMER_GROUP(
+     8      consumer_group => 'BATCH_GRP',
+     9      comment        => 'Bao cao, batch ban ngay');
+    10  END;
+    11  /
+   ```
+
+   Kết quả mong đợi: `PL/SQL procedure successfully completed.` Lúc này `DBA_RSRC_CONSUMER_GROUPS` **chưa** có hai group mới vì pending area chưa submit. Giữ nguyên pending area cho bước sau.
+
+4. **Map user vào group theo ORACLE_USER rồi submit**
+
+   ```sql
+   MON> BEGIN
+     2    DBMS_RESOURCE_MANAGER.SET_CONSUMER_GROUP_MAPPING(
+     3      attribute      => DBMS_RESOURCE_MANAGER.ORACLE_USER,
+     4      value          => 'RM_OLTP',
+     5      consumer_group => 'OLTP_GRP');
+     6    DBMS_RESOURCE_MANAGER.SET_CONSUMER_GROUP_MAPPING(
+     7      attribute      => DBMS_RESOURCE_MANAGER.ORACLE_USER,
+     8      value          => 'RM_BATCH',
+     9      consumer_group => 'BATCH_GRP');
+    10    DBMS_RESOURCE_MANAGER.VALIDATE_PENDING_AREA;
+    11    DBMS_RESOURCE_MANAGER.SUBMIT_PENDING_AREA;
+    12  END;
+    13  /
+   ```
+
+   Ngoài `ORACLE_USER` còn có `SERVICE_NAME`, `CLIENT_OS_USER`, `CLIENT_PROGRAM`, `MODULE_NAME`, `CLIENT_MACHINE`… Khi một session khớp nhiều rule, thứ tự ưu tiên lấy từ `DBA_RSRC_MAPPING_PRIORITY` (đổi bằng `SET_CONSUMER_GROUP_MAPPING_PRI`). Trong Activity Guide, câu hỏi "ORACLE_USER có ưu tiên cao hơn CLIENT_OS_USER không" được trả lời bằng chính view này.
+
+   Kiểm tra:
+
+   ```sql
+   MON> SELECT attribute, value, consumer_group, status
+     2  FROM dba_rsrc_group_mappings WHERE value LIKE 'RM\_%' ESCAPE '\';
+   ```
+
+   ```text
+   ATTRIBUTE     VALUE     CONSUMER_GROUP  STATUS
+   ------------- --------- --------------- ------
+   ORACLE_USER   RM_BATCH  BATCH_GRP
+   ORACLE_USER   RM_OLTP   OLTP_GRP
+   ```
+
+5. **Cấp quyền switch vào group**
+
+   Mapping chỉ có hiệu lực khi user được phép thuộc group đó. Cấp quyền switch (không cần pending area). `RM_BATCH` cũng được quyền vào `LOW_GROUP` để có thể tự hạ cấp thủ công.
+
+   ```sql
+   MON> BEGIN
+     2    DBMS_RESOURCE_MANAGER_PRIVS.GRANT_SWITCH_CONSUMER_GROUP('RM_OLTP',  'OLTP_GRP',  FALSE);
+     3    DBMS_RESOURCE_MANAGER_PRIVS.GRANT_SWITCH_CONSUMER_GROUP('RM_BATCH', 'BATCH_GRP', FALSE);
+     4    DBMS_RESOURCE_MANAGER_PRIVS.GRANT_SWITCH_CONSUMER_GROUP('RM_BATCH', 'LOW_GROUP', FALSE);
+     5  END;
+     6  /
+   MON> SELECT grantee, granted_group, initial_group
+     2  FROM dba_rsrc_consumer_group_privs WHERE grantee LIKE 'RM\_%' ESCAPE '\';
+   ```
+
+   Kết quả mong đợi: ba dòng. Activity Guide còn đặt **initial group** cho user PM (tương đương `DBMS_RESOURCE_MANAGER.SET_INITIAL_CONSUMER_GROUP`, đã deprecated); trên 19c nên dùng mapping như bước 4.
+
+</Steps>
+
+### Phần B – Plan, directive, kích hoạt và kiểm thử
+
+<Steps>
+
+1. **Tạo plan DAYTIME_PLAN và các directive**
+
+   Phân bổ CPU tổng cộng 100% ở level 1. Mọi plan **bắt buộc** có directive cho `OTHER_GROUPS`; thiếu nó thì validate báo lỗi.
+
+   ```sql
+   MON> BEGIN
+     2    DBMS_RESOURCE_MANAGER.CLEAR_PENDING_AREA;
+     3    DBMS_RESOURCE_MANAGER.CREATE_PENDING_AREA;
+     4    DBMS_RESOURCE_MANAGER.CREATE_PLAN(
+     5      plan => 'DAYTIME_PLAN', comment => 'Lab 20 - gio hanh chinh');
+     6
+     7    DBMS_RESOURCE_MANAGER.CREATE_PLAN_DIRECTIVE(
+     8      plan => 'DAYTIME_PLAN', group_or_subplan => 'OLTP_GRP',
+     9      comment => 'OLTP uu tien', mgmt_p1 => 60,
+    10      max_idle_time => 1800);
+    11
+    12    DBMS_RESOURCE_MANAGER.CREATE_PLAN_DIRECTIVE(
+    13      plan => 'DAYTIME_PLAN', group_or_subplan => 'BATCH_GRP',
+    14      comment => 'Batch bi gioi han', mgmt_p1 => 20,
+    15      active_sess_pool_p1 => 1,       -- chi 1 session active cung luc
+    16      queueing_p1         => 120,     -- cho toi da 120 giay trong hang doi
+    17      max_idle_time       => 120,     -- idle qua 120 giay thi bi ngat
+    18      switch_group        => 'LOW_GROUP',
+    19      switch_elapsed_time => 30,      -- 1 call chay qua 30 giay
+    20      switch_io_megabytes => 500,     -- hoac doc/ghi qua 500 MB
+    21      switch_for_call     => TRUE);   -- het call thi quay ve BATCH_GRP
+    22
+    23    DBMS_RESOURCE_MANAGER.CREATE_PLAN_DIRECTIVE(
+    24      plan => 'DAYTIME_PLAN', group_or_subplan => 'LOW_GROUP',
+    25      comment => 'Noi nhan session bi ha cap', mgmt_p1 => 10);
+    26
+    27    DBMS_RESOURCE_MANAGER.CREATE_PLAN_DIRECTIVE(
+    28      plan => 'DAYTIME_PLAN', group_or_subplan => 'OTHER_GROUPS',
+    29      comment => 'Tat ca con lai', mgmt_p1 => 10);
+    30
+    31    DBMS_RESOURCE_MANAGER.VALIDATE_PENDING_AREA;
+    32    DBMS_RESOURCE_MANAGER.SUBMIT_PENDING_AREA;
+    33  END;
+    34  /
+   ```
+
+   Ghi chú tham số:
+   - `SWITCH_TIME` tính theo **CPU time**; `SWITCH_ELAPSED_TIME` (có từ 12c) tính theo thời gian trôi qua của call. Lab dùng elapsed để dễ quan sát.
+   - `SWITCH_GROUP` ngoài tên group còn nhận `CANCEL_SQL`, `KILL_SESSION` hoặc `LOG_ONLY` (12c+, chỉ ghi nhận mà không chuyển).
+   - Thử cố tình bỏ directive `OTHER_GROUPS` hoặc cho tổng `MGMT_P1` vượt 100 để thấy `VALIDATE_PENDING_AREA` báo lỗi `ORA-29382` kèm lý do; sau đó `CLEAR_PENDING_AREA` và làm lại.
+
+   Kiểm tra:
+
+   ```sql
+   MON> COL group_or_subplan FORMAT a14
+   MON> SELECT group_or_subplan, mgmt_p1, active_sess_pool_p1, queueing_p1,
+     2         max_idle_time, switch_group, switch_elapsed_time, switch_io_megabytes
+     3  FROM dba_rsrc_plan_directives WHERE plan = 'DAYTIME_PLAN';
+   ```
+
+   Kết quả mong đợi: bốn dòng với đúng các giá trị trên (cột không đặt sẽ rỗng).
+
+2. **Kích hoạt plan ở cấp PDB**
+
+   ```sql
+   MON> ALTER SYSTEM SET resource_manager_plan = 'DAYTIME_PLAN' SCOPE = BOTH;
+   MON> SELECT name, is_top_plan, cpu_managed FROM v$rsrc_plan;
+   ```
+
+   Kết quả mong đợi: `DAYTIME_PLAN  TRUE  ON` (với `CPU_MANAGED` có thể là `OFF` nếu instance chỉ có 1 CPU và chưa bật instance caging; các directive session pool, idle, switch vẫn chạy).
+
+   <Aside>
+   Scheduler window bảo trì ban đêm (`MONDAY_WINDOW`…) tự đổi plan sang `DEFAULT_MAINTENANCE_PLAN`. Muốn khóa plan không cho window đổi, đặt giá trị có tiền tố `FORCE:`, ví dụ `'FORCE:DAYTIME_PLAN'`. Phần liên quan đến window được nói kỹ trong bài học Scheduler.
+   </Aside>
+
+3. **Mở hai session thử nghiệm và xem mapping**
+
+   ```sql
+   -- Cửa sổ S1
+   $ sqlplus rm_oltp/oracle_4U@localhost:1521/orclpdb1
+   SQL> SET SQLPROMPT "S1> "
+
+   -- Cửa sổ S2
+   $ sqlplus rm_batch/oracle_4U@localhost:1521/orclpdb1
+   SQL> SET SQLPROMPT "S2> "
+   ```
+
+   Ở MON:
+
+   ```sql
+   MON> COL username FORMAT a10
+   MON> COL resource_consumer_group FORMAT a16
+   MON> SELECT username, resource_consumer_group, COUNT(*)
+     2  FROM v$session WHERE username LIKE 'RM\_%' ESCAPE '\'
+     3  GROUP BY username, resource_consumer_group;
+   ```
+
+   ```text
+   USERNAME   RESOURCE_CONSUMER COUNT(*)
+   ---------- ---------------- --------
+   RM_OLTP    OLTP_GRP                1
+   RM_BATCH   BATCH_GRP               1
+   ```
+
+   Nếu thấy `OTHER_GROUPS`: session được mở trước khi submit mapping, hoặc thiếu quyền switch ở Phần A bước 5. Mapping chỉ áp dụng lúc login; thoát và kết nối lại.
+
+4. **Xem chi tiết mapping bằng V$RSRC_SESSION_INFO**
+
+   ```sql
+   MON> COL mapped_consumer_group FORMAT a14
+   MON> COL cur_grp FORMAT a12
+   MON> SELECT s.username, i.mapping_attribute, i.mapped_consumer_group,
+     2         g.name AS cur_grp, i.state
+     3  FROM v$rsrc_session_info i
+     4  JOIN v$session s ON s.sid = i.sid
+     5  JOIN v$rsrc_consumer_group g ON g.id = i.current_consumer_group_id
+     6  WHERE s.username LIKE 'RM\_%' ESCAPE '\';
+   ```
+
+   Kết quả mong đợi: `MAPPING_ATTRIBUTE = ORACLE_USER`, `MAPPED_CONSUMER_GROUP` và nhóm hiện tại trùng nhau, `STATE = NOT MANAGED`/`WAITING`… tùy lúc truy vấn (session đang chờ input thì không chạy).
+
+5. **Kiểm thử switch group theo elapsed time**
+
+   Ở S2 chạy một khối PL/SQL đốt CPU khoảng 60 giây:
+
+   ```sql
+   S2> DECLARE
+     2    t0 PLS_INTEGER := DBMS_UTILITY.GET_TIME;
+     3    x  NUMBER := 0;
+     4  BEGIN
+     5    WHILE DBMS_UTILITY.GET_TIME - t0 < 6000 LOOP
+     6      x := x + 1;
+     7    END LOOP;
+     8  END;
+     9  /
+   ```
+
+   Trong lúc đó, ở MON chạy lại câu truy vấn bước 4 khoảng mỗi 10 giây (`/`).
+
+   Kết quả mong đợi: 30 giây đầu `CUR_GRP = BATCH_GRP`; sau khoảng 30 giây chuyển thành `LOW_GROUP` (còn `MAPPED_CONSUMER_GROUP` vẫn là `BATCH_GRP`). Khi khối PL/SQL kết thúc, vì `SWITCH_FOR_CALL = TRUE` nên session quay về `BATCH_GRP`.
+
+6. **Kiểm thử active session pool (hàng đợi)**
+
+   Mở thêm cửa sổ **S3** kết nối bằng `rm_batch`. Chạy lại khối PL/SQL ở S2, rồi ngay sau đó chạy cùng khối đó ở S3. Ở MON:
+
+   ```sql
+   MON> SELECT s.username, s.event, s.seconds_in_wait
+     2  FROM v$session s WHERE s.username = 'RM_BATCH';
+   ```
+
+   Kết quả mong đợi: một session đang chạy (`resmgr:cpu quantum` hoặc trên CPU), session kia chờ event `resmgr:become active` vì `ACTIVE_SESS_POOL_P1 = 1`. Nếu phải chờ quá `QUEUEING_P1` (120 giây), call trong hàng đợi bị hủy với `ORA-07454`. Lưu ý: khi session thứ nhất bị switch sang `LOW_GROUP` nó không còn tính vào pool của BATCH_GRP, nên session thứ hai có thể được chạy sau khoảng 30 giây.
+
+7. **Giám sát tổng hợp theo consumer group**
+
+   ```sql
+   MON> COL name FORMAT a22
+   MON> SELECT name, active_sessions, execution_waiters, queue_length,
+     2         consumed_cpu_time, cpu_wait_time, active_session_limit_hit
+     3  FROM v$rsrc_consumer_group ORDER BY name;
+   ```
+
+   Kết quả mong đợi: `BATCH_GRP` có `ACTIVE_SESSION_LIMIT_HIT` lớn hơn 0 sau bước 6; `LOW_GROUP` có `CONSUMED_CPU_TIME` tăng sau bước 5. Thời gian tính bằng mili giây và tích lũy từ lúc plan được kích hoạt.
+
+8. **(Tùy chọn) Kiểm thử MAX_IDLE_TIME**
+
+   Để S3 không làm gì hơn 2–3 phút rồi chạy `SELECT 1 FROM dual;`. Kết quả mong đợi: `ORA-02396: exceeded maximum idle time, please connect again`. Resource Manager kiểm tra idle theo chu kỳ khoảng một phút nên thời điểm bị ngắt có thể trễ hơn 120 giây một chút.
+
+</Steps>
+
+### Phần C – CDB resource plan (tóm tắt)
+
+PDB plan chia tài nguyên **bên trong** một PDB; CDB plan chia tài nguyên **giữa các PDB**. Cả hai lớp cùng hoạt động.
+
+<Steps>
+
+1. **Tạo CDB plan với shares và utilization_limit** (kết nối CDB$ROOT)
+
+   ```sql
+   $ sqlplus / as sysdba
+   SQL> SHOW CON_NAME
+   SQL> BEGIN
+     2    DBMS_RESOURCE_MANAGER.CLEAR_PENDING_AREA;
+     3    DBMS_RESOURCE_MANAGER.CREATE_PENDING_AREA;
+     4    DBMS_RESOURCE_MANAGER.CREATE_CDB_PLAN(
+     5      plan => 'LAB20_CDB_PLAN', comment => 'Chia CPU giua cac PDB');
+     6    DBMS_RESOURCE_MANAGER.CREATE_CDB_PLAN_DIRECTIVE(
+     7      plan => 'LAB20_CDB_PLAN', pluggable_database => 'ORCLPDB1',
+     8      shares => 3, utilization_limit => 70, parallel_server_limit => 50);
+     9    DBMS_RESOURCE_MANAGER.UPDATE_CDB_DEFAULT_DIRECTIVE(
+    10      plan => 'LAB20_CDB_PLAN', new_shares => 1, new_utilization_limit => 40);
+    11    DBMS_RESOURCE_MANAGER.VALIDATE_PENDING_AREA;
+    12    DBMS_RESOURCE_MANAGER.SUBMIT_PENDING_AREA;
+    13  END;
+    14  /
+   SQL> ALTER SYSTEM SET resource_manager_plan = 'LAB20_CDB_PLAN' SCOPE = BOTH;
+   ```
+
+   Ý nghĩa: khi CPU tranh chấp, ORCLPDB1 nhận 3 phần so với 1 phần của mỗi PDB khác (directive mặc định); dù rảnh thì ORCLPDB1 cũng không dùng quá 70% CPU, các PDB khác không quá 40%. Từ 12.2 có thể giới hạn thêm bằng tham số `CPU_COUNT` đặt riêng trong từng PDB.
+
+   Kiểm tra:
+
+   ```sql
+   SQL> SELECT pluggable_database, shares, utilization_limit, parallel_server_limit
+     2  FROM dba_cdb_rsrc_plan_directives WHERE plan = 'LAB20_CDB_PLAN';
+   SQL> SELECT con_id, name, is_top_plan FROM v$rsrc_plan ORDER BY con_id;
+   ```
+
+   Kết quả mong đợi: dòng `ORCLPDB1` (3/70/50), dòng `ORA$DEFAULT_PDB_DIRECTIVE` (1/40) và dòng `ORA$AUTOTASK`; `V$RSRC_PLAN` hiện `LAB20_CDB_PLAN` ở CDB$ROOT và `DAYTIME_PLAN` ở con_id của ORCLPDB1.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+- `DBA_RSRC_GROUP_MAPPINGS` có hai mapping `ORACLE_USER`; `V$SESSION` cho thấy RM_OLTP thuộc `OLTP_GRP`, RM_BATCH thuộc `BATCH_GRP`.
+- `V$RSRC_PLAN` trong ORCLPDB1 là `DAYTIME_PLAN`; trong CDB$ROOT là `LAB20_CDB_PLAN`.
+- Đã quan sát được session RM_BATCH chuyển sang `LOW_GROUP` sau ~30 giây và quay lại khi call kết thúc.
+- Đã thấy event `resmgr:become active` và `ACTIVE_SESSION_LIMIT_HIT` lớn hơn 0 cho `BATCH_GRP`.
+
+## Dọn dẹp
+
+<Aside type="caution">
+Gỡ plan đang active trước khi xóa. `DROP USER` chỉ chạy trong ORCLPDB1 của môi trường lab. Không dùng `DELETE_PLAN_CASCADE` ở đây vì nó cũng xóa các group mà plan tham chiếu.
+</Aside>
+
+```sql
+-- 1. CDB$ROOT
+$ sqlplus / as sysdba
+SQL> ALTER SYSTEM SET resource_manager_plan = '' SCOPE = BOTH;
+SQL> BEGIN
+  2    DBMS_RESOURCE_MANAGER.CLEAR_PENDING_AREA;
+  3    DBMS_RESOURCE_MANAGER.CREATE_PENDING_AREA;
+  4    DBMS_RESOURCE_MANAGER.DELETE_CDB_PLAN('LAB20_CDB_PLAN');
+  5    DBMS_RESOURCE_MANAGER.SUBMIT_PENDING_AREA;
+  6  END;
+  7  /
+
+-- 2. ORCLPDB1 (thoát các session S1, S2, S3 trước)
+SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+SQL> ALTER SYSTEM SET resource_manager_plan = '' SCOPE = BOTH;
+SQL> BEGIN
+  2    DBMS_RESOURCE_MANAGER_PRIVS.REVOKE_SWITCH_CONSUMER_GROUP('RM_OLTP',  'OLTP_GRP');
+  3    DBMS_RESOURCE_MANAGER_PRIVS.REVOKE_SWITCH_CONSUMER_GROUP('RM_BATCH', 'BATCH_GRP');
+  4    DBMS_RESOURCE_MANAGER_PRIVS.REVOKE_SWITCH_CONSUMER_GROUP('RM_BATCH', 'LOW_GROUP');
+  5    DBMS_RESOURCE_MANAGER.CLEAR_PENDING_AREA;
+  6    DBMS_RESOURCE_MANAGER.CREATE_PENDING_AREA;
+  7    DBMS_RESOURCE_MANAGER.SET_CONSUMER_GROUP_MAPPING(
+  8      DBMS_RESOURCE_MANAGER.ORACLE_USER, 'RM_OLTP', NULL);
+  9    DBMS_RESOURCE_MANAGER.SET_CONSUMER_GROUP_MAPPING(
+ 10      DBMS_RESOURCE_MANAGER.ORACLE_USER, 'RM_BATCH', NULL);
+ 11    DBMS_RESOURCE_MANAGER.DELETE_PLAN('DAYTIME_PLAN');
+ 12    DBMS_RESOURCE_MANAGER.DELETE_CONSUMER_GROUP('OLTP_GRP');
+ 13    DBMS_RESOURCE_MANAGER.DELETE_CONSUMER_GROUP('BATCH_GRP');
+ 14    DBMS_RESOURCE_MANAGER.SUBMIT_PENDING_AREA;
+ 15  END;
+ 16  /
+SQL> DROP USER rm_oltp CASCADE;
+SQL> DROP USER rm_batch CASCADE;
+```
+
+Kiểm tra: `DBA_RSRC_PLANS` không còn `DAYTIME_PLAN`, `DBA_CDB_RSRC_PLANS` không còn `LAB20_CDB_PLAN`, `V$RSRC_PLAN` không còn dòng nào của lab. Nếu trước lab tham số `RESOURCE_MANAGER_PLAN` có giá trị khác rỗng (ví dụ `DEFAULT_PLAN`), đặt lại đúng giá trị đó thay vì `''`.
+
+## Câu hỏi suy ngẫm
+
+- Vì sao thay đổi cấu hình phải qua pending area thay vì ghi thẳng vào dictionary? Điều gì xảy ra nếu hai DBA cùng mở pending area?
+- `MGMT_P1` chỉ có tác dụng khi nào? Nếu CPU còn rảnh, BATCH_GRP có thể dùng hơn 20% CPU không?
+- Chọn `SWITCH_TIME` hay `SWITCH_ELAPSED_TIME` cho một báo cáo hay chờ I/O? `CANCEL_SQL` khác chuyển sang `LOW_GROUP` ở hệ quả gì với người dùng?
+- `SHARES` và `UTILIZATION_LIMIT` trong CDB plan khác nhau thế nào khi chỉ có một PDB đang bận?
+- Một user không có mapping nào sẽ rơi vào group nào, và vì sao plan nào cũng bắt buộc có directive cho group đó?
