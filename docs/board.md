@@ -53,9 +53,9 @@ Mọi subagent đều **query graphify trước** (`graphify query "<câu hỏi>
 | UX-03a | UI/UX | Demo giao diện kiểu khóa học (giống Udemy), màu ocean blue | Xong |
 | UX-03b-1 | Dev | Áp token ocean vào theme.css (header, link, focus, badge, progress) | Xong |
 | UX-03b-6 | Dev | Tiến độ theo từng bài (items) trong localStorage + sync | Xong |
-| UX-03b-2 | UI/UX | Trang chủ: hero + TodayCard "Đang học" + CourseCards | Đang làm (UI/UX) |
+| UX-03b-2 | UI/UX | Trang chủ: hero + TodayCard "Đang học" + CourseCards | Xong |
 | UX-03b-3 | UI/UX | Trang khóa học /khoa-hoc/oca, /ocp (accordion theo tuần) | Chờ (sau b-1) |
-| UX-03b-4 | UI/UX | Màn học bài: sidebar, Bài trước/tiếp, đánh dấu xong, tabs, code | Chờ (sau b-1) |
+| UX-03b-4 | UI/UX | Màn học bài: sidebar, Bài trước/tiếp, đánh dấu xong, tabs, code | Đang làm (UI/UX) |
 | UX-03b-5 | UI/UX | Luyện đề: option/verdict/giải thích AI, thẻ thi mô phỏng | Xong |
 | UX-03b-7 | Tester | Chụp lại 4 màn + kiểm tra bàn phím & tương phản | Chờ (sau b-2..5) |
 
