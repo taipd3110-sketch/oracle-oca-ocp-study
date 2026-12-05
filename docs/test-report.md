@@ -23,3 +23,23 @@
 - 47 link bài học/lab trong `src/data/roadmap.ts` đều trỏ tới trang đã build (cả hai base).
 - Không có `1z0-*.json` trong `dist/` (cả hai build).
 - Đã thử script bằng cách xóa một trang lab và đổi một `id` trong bản sao `dist`: script báo đúng link hỏng, anchor hỏng và link roadmap hỏng.
+
+## T-04 Soát mẫu 20 câu
+
+**Ngày chạy:** 2026-12-05. **Seed:** `20261205` (`random.Random`, 10 câu `1z0-082` rồi 10 câu `1z0-083`). So stem, phương án, đáp án, `multi`, cờ của `public/dump/*.json` với text trung gian `raw/text/` (theo `build_banks.sh`), đối chiếu PDF gốc khi cần. Bảng chi tiết: `docs/reports/t-04.md`.
+
+| Kết quả | Số câu |
+|---|---|
+| OK | 11 |
+| Nhẹ (xuống dòng cứng giữa câu trong stem) | 7 |
+| Sai | 2 |
+
+- Đáp án và `multi` khớp nguồn 20/20; không có lỗi tách phương án hay lẫn Explanation.
+
+| ID | Mức | Câu | Mô tả | Chủ | Gợi ý file |
+|---|---|---|---|---|---|
+| BUG-T04-01 | Trung bình | 1z0-082-34be438069 (oca-145q#97) | Exhibit là ảnh trong PDF gốc, bị mất; không có cờ `possible-missing-exhibit` ("You execute this command:" không nằm trong danh sách từ khóa). | Dev | `scripts/parse-dumps/parse.py` `finalize()`: regex cờ exhibit |
+| BUG-T04-02 | Trung bình | 1z0-082-a4d615aed7 (oca-145q#101) | Như trên ("Examine these parameters:"); bị bỏ qua do điều kiện `len(stem) < 160`. | Dev | Cùng chỗ: nới điều kiện độ dài, hoặc dò ≥3 dòng trống trong stem |
+
+- Tái hiện: mở 2 câu trên ở trang luyện tập. Mong đợi: có exhibit hoặc cờ cảnh báo. Thực tế: stem thiếu dữ kiện, `flags: []`. Ước lượng khoảng 18 câu oca-145q cùng lỗi (danh sách trong báo cáo chi tiết).
+- Ghi chú: stem giữ `\n` ở chỗ PDF tự xuống dòng (nên nối bằng dấu cách như `join_cont()`); cặp `1z0-083-8a54dee4fc` / `-2` là cùng một câu chưa được gộp (thứ tự phương án khác, lỗi chính tả 1 ký tự ở nguồn).
