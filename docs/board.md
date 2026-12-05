@@ -82,9 +82,9 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | Q-13 | DBA | Giải thích tiếng Việt 082: chủ đề security | Xong |
 | Q-14 | DBA | Giải thích tiếng Việt 082: chủ đề instance | Xong |
 | Q-15 | DBA | Giải thích tiếng Việt 082: chủ đề storage-space | Chờ |
-| Q-16 | DBA | Giải thích tiếng Việt 082: chủ đề install-upgrade | Đang làm (DBA) |
-| Q-17 | DBA | Giải thích tiếng Việt 082: chủ đề data-movement | Đang làm (DBA) |
-| Q-18 | DBA | Giải thích tiếng Việt 082: chủ đề flashback | Đang làm (DBA) |
+| Q-16 | DBA | Giải thích tiếng Việt 082: chủ đề install-upgrade | Xong |
+| Q-17 | DBA | Giải thích tiếng Việt 082: chủ đề data-movement | Xong |
+| Q-18 | DBA | Giải thích tiếng Việt 082: chủ đề flashback | Xong |
 | Q-19 | DBA | Giải thích tiếng Việt 082: chủ đề performance | Chờ |
 | Q-20 | DBA | Giải thích tiếng Việt 082: chủ đề general | Chờ |
 | Q-21 | DBA | Giải thích tiếng Việt 082: sql phần 1/4 (20 câu) | Chờ |
