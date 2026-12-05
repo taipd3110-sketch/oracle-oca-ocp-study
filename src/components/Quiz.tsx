@@ -4,6 +4,7 @@ import {
   loadProgress, saveProgress, recordAnswer, toggleStarred, type Progress, emptyProgress,
 } from './quiz-logic';
 import { EXAMS, TOPIC_LABELS, type ExamCode } from '../data/exams';
+import { topicLessons } from '../data/topic-lessons';
 import ExamSim from './ExamSim';
 import { syncProgress, pushProgress, subscribeSyncStatus, type SyncStatus } from './sync';
 import { loadBank, BankError } from './banks';
@@ -24,6 +25,7 @@ const FLAG_LABEL: Record<string, string> = {
   'few-options': 'Thiếu lựa chọn',
 };
 const DOUBT = new Set(['answer-conflict', 'answer-count-mismatch', 'no-answer', 'answer-not-in-options']);
+const LESSON_BY_TOPIC = topicLessons();
 
 function fmt(sec: number) {
   const m = Math.floor(sec / 60), s = sec % 60;
@@ -206,12 +208,21 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
             ['wrong', `Câu sai (${wrongCount})`, 'Làm lại các câu bạn từng sai'],
             ['starred', `Đánh dấu (${starCount})`, 'Các câu bạn đã gắn sao'],
           ] as [Mode, string, string][]).map(([m, label, hint]) => (
-            <button key={m} type="button" role="radio" aria-checked={mode === m}
-              className={`mode-btn ${mode === m ? 'active' : ''}`} onClick={() => setMode(m)}>
-              <strong>{label}</strong><span>{hint}</span>
-            </button>
+            <button key={m} type="button" role="radio" aria-checked={mode === m} title={hint}
+              className={`chip ${mode === m ? 'active' : ''}`} onClick={() => setMode(m)}>{label}</button>
           ))}
         </div>
+        <p className="hint mode-hint">{mode === 'practice' ? 'Xem đáp án và giải thích ngay sau mỗi câu.'
+          : mode === 'exam' ? 'Như phòng thi thật: không hiện đáp án đến khi nộp.'
+          : mode === 'wrong' ? 'Làm lại các câu bạn từng trả lời sai.'
+          : 'Các câu bạn đã gắn sao.'}</p>
+        {mode === 'exam' && (
+          <div className="sim-facts" aria-label="Thông tin thi mô phỏng">
+            <div><b>{EXAMS[exam].questions}</b><span>câu hỏi</span></div>
+            <div><b>{EXAMS[exam].minutes}</b><span>phút</span></div>
+            <div><b>{EXAMS[exam].passPct}%</b><span>điểm đạt</span></div>
+          </div>
+        )}
         {mode === 'practice' && (
           <label>Chủ đề
             <select value={topic} onChange={e => setTopic(e.target.value)}>
@@ -281,6 +292,8 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
   const picked = answers[q.id] ?? [];
   const show = !!revealed[q.id];
   const doubt = q.flags.filter(f => DOUBT.has(f) || f === 'possible-missing-exhibit');
+  const ok = isCorrect(q, picked);
+  const lesson = LESSON_BY_TOPIC[q.topic];
   return (
     <div className="quiz-card">
       <div className="quiz-top">
@@ -297,18 +310,34 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
           const cls = show ? (q.answer.includes(o.key) ? 'correct' : sel ? 'wrong' : '') : sel ? 'selected' : '';
           return <li key={o.key}><button type="button" className={`opt ${cls}`} aria-pressed={sel} onClick={() => pick(q, o.key)}>
             <span className="key" aria-hidden="true">{o.key}</span><span className="txt"><span className="sr-only">{o.key}. </span>{o.text}</span>
-            {cls === 'correct' && <span className="badge ok tag">Đáp án</span>}
-            {cls === 'wrong' && <span className="badge bad tag">Bạn chọn</span>}</button></li>;
+            {cls === 'correct' && <span className="state">{sel ? 'Đúng' : 'Đáp án đúng'}</span>}
+            {cls === 'wrong' && <span className="state">Sai</span>}</button></li>;
         })}
       </ul>
       {show && (
-        <div className="explain" role="status">
-          <p><b>Đáp án:</b> {q.answer.join(', ') || 'không có'} {isCorrect(q, picked) ? <span className="badge ok">Bạn trả lời đúng</span> : <span className="badge bad">Bạn trả lời sai</span>}</p>
-          {doubt.length > 0 && <p className="flag"><span aria-hidden="true">⚠</span> {doubt.map(f => FLAG_LABEL[f] ?? f).join('; ')}
-            {q.altAnswers?.length ? ` (nguồn khác: ${q.altAnswers.map(a => a.answer.join(',')).join(' / ')})` : ''}</p>}
-          {q.note && <details open><summary>Giải thích (tiếng Việt){q.noteBy === 'ai' && <> <span className="badge badge-ai" title="Giải thích do AI viết, có thể sai" aria-label="Giải thích do AI viết, có thể sai">AI</span></>}{q.reviewed && <> <span className="badge badge-reviewed">Đã rà soát</span></>}</summary><div className="note-vi">{q.note}</div></details>}
-          {q.explanation && <details open><summary>Giải thích / tham khảo từ nguồn</summary><pre className="expl">{q.explanation}</pre></details>}
-          <p className="src">Nguồn: {q.sources.map(s => `${s.source} #${s.num}`).join(', ')}</p>
+        <div role="status">
+          <p className={`verdict ${ok ? 'ok' : 'bad'}`}>
+            <span aria-hidden="true">{ok ? '✓' : '✗'}</span> {ok ? 'Chính xác' : 'Chưa đúng'}. Đáp án: {q.answer.join(', ') || 'không có'}
+          </p>
+          <section className="explain" aria-label="Giải thích">
+            <div className="explain-head">
+              <h3>Giải thích</h3>
+              {q.noteBy === 'ai' && <span className="badge badge-ai" title="Giải thích do AI viết, có thể sai" aria-label="Giải thích do AI viết, có thể sai">AI</span>}
+              {q.reviewed && <span className="badge badge-reviewed">Đã rà soát</span>}
+              {q.noteBy === 'ai' && <span className="ai-note">Do AI soạn, có thể sai. Báo lỗi nếu thấy sai.</span>}
+            </div>
+            <div className="explain-body">
+              {doubt.length > 0 && <p className="flag"><span aria-hidden="true">⚠</span> {doubt.map(f => FLAG_LABEL[f] ?? f).join('; ')}
+                {q.altAnswers?.length ? ` (nguồn khác: ${q.altAnswers.map(a => a.answer.join(',')).join(' / ')})` : ''}</p>}
+              {q.note && <div className="note-vi">{q.note}</div>}
+              {!q.note && !q.explanation && <p className="src">Chưa có giải thích cho câu này.</p>}
+              {q.explanation && <details><summary>Tham khảo từ nguồn</summary><pre className="expl">{q.explanation}</pre></details>}
+              <p className="src">
+                {lesson && <>Xem lại bài học: <a href={url(lesson)}>{TOPIC_LABELS[q.topic] ?? q.topic}</a> · </>}
+                Nguồn: {q.sources.map(s => `${s.source} #${s.num}`).join(', ')}
+              </p>
+            </div>
+          </section>
         </div>
       )}
       <div className="nav">
@@ -321,6 +350,22 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
       {idx < list.length - 1 && (
         <div className="btn-row session-end">
           <button type="button" onClick={() => setShowSummary(true)}>Kết thúc phiên</button>
+        </div>
+      )}
+      {list.length > 1 && (
+        <div className="session-grid">
+          <h4>Phiên luyện hiện tại</h4>
+          <div className="grid" role="group" aria-label="Chuyển nhanh giữa các câu">
+            {list.map((qq, i) => {
+              const r = results[qq.id];
+              const cls = i === idx ? 'cur' : revealed[qq.id] ? (r ? 'done' : 'bad') : 'todo';
+              return <button type="button" key={qq.id} className={`cell ${cls}`}
+                aria-current={i === idx ? 'step' : undefined}
+                aria-label={`Câu ${i + 1}${revealed[qq.id] ? (r ? ', đúng' : ', sai') : ''}`}
+                onClick={() => setIdx(i)}>{i + 1}</button>;
+            })}
+          </div>
+          <p className="legend"><span className="badge ok">Đúng</span> <span className="badge bad">Sai</span> <span>Viền xanh: câu đang làm</span></p>
         </div>
       )}
     </div>

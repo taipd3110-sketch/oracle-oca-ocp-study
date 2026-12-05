@@ -27,7 +27,7 @@ export default defineConfig({
       description: 'Lộ trình 30 ngày ôn thi OCA/OCP Oracle 19c, lab và sổ tay DBA',
       defaultLocale: 'root',
       locales: { root: { label: 'Tiếng Việt', lang: 'vi' } },
-      customCss: ['./src/styles/theme.css'],
+      customCss: ['./src/styles/theme.css', './src/styles/practice.css'],
       sidebar: [
         { label: 'Bắt đầu', items: [{ label: 'Trang chủ', slug: 'index' }, { label: 'Lộ trình 30 ngày', slug: 'roadmap' }] },
         { label: 'Luyện thi', items: [{ label: 'Luyện tập & thi mô phỏng', slug: 'luyen-thi' }, { label: 'Nhập ngân hàng câu hỏi', slug: 'luyen-thi/admin' }] },
