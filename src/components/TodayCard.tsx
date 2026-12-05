@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { url } from '../lib/base';
 import { loadProgress } from './quiz-logic';
 import { roadmapStatus } from '../data/roadmap';
+import { EXAMS, type ExamCode } from '../data/exams';
 import { syncProgress } from './sync';
 
-/** Home-page card: next roadmap day not yet completed, and overall progress. */
+/** Home "Đang học" card: the course you're on, overall progress, and a deep link to the next day. */
 export default function TodayCard() {
   const [done, setDone] = useState<Record<string, true>>({});
   useEffect(() => {
@@ -12,27 +13,39 @@ export default function TodayCard() {
     syncProgress().then(r => setDone(r.progress.days));
   }, []);
   const { finished, next, count, total, pct } = roadmapStatus(done);
+
+  if (finished || !next) {
+    return (
+      <section className="today-card" aria-labelledby="today-title">
+        <span className="eyebrow">Đang học</span>
+        <h3 id="today-title">Bạn đã hoàn thành lộ trình 🎉</h3>
+        <p className="muted">Bạn đã tích đủ cả {total} ngày. Hãy ôn lại những phần còn yếu trước ngày thi.</p>
+        <div className="row"><span>Tiến độ lộ trình</span><b className="num">{pct}%</b></div>
+        <div className="bar" role="progressbar" aria-label="Tiến độ lộ trình" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+          <i style={{ width: `${pct}%` }} />
+        </div>
+        <a className="btn primary block" href={url('/roadmap/')}>Xem lại lộ trình <span aria-hidden="true">→</span></a>
+      </section>
+    );
+  }
+
+  const exam = next.practice?.exam as ExamCode | undefined;
+  const course = exam && EXAMS[exam] ? EXAMS[exam].title : 'Lộ trình 30 ngày OCA/OCP';
   return (
     <section className="today-card" aria-labelledby="today-title">
-      <div>
-        <p className="eyebrow">Hôm nay học gì</p>
-        {finished || !next ? (
-          <>
-            <h3 id="today-title">Bạn đã hoàn thành lộ trình 🎉</h3>
-            <p>Bạn đã tích đủ cả {total} ngày. Chúc mừng! Hãy ôn lại những phần còn yếu trước ngày thi.</p>
-            <a className="btn" href={url('/roadmap/')}>Xem lại lộ trình <span aria-hidden="true">→</span></a>
-          </>
-        ) : (
-          <>
-            <h3 id="today-title">Ngày {next.day}: {next.title}</h3>
-            <p>{next.focus}</p>
-            <a className="btn" href={url(`/roadmap/#ngay-${next.day}`)}>Mở ngày {next.day} <span aria-hidden="true">→</span></a>
-          </>
-        )}
+      <span className="eyebrow">Đang học</span>
+      <h3 id="today-title">{course}</h3>
+      <div className="row"><span>Tiến độ lộ trình</span><b className="num">{count}/{total} ngày · {pct}%</b></div>
+      <div className="bar" role="progressbar" aria-label={`Tiến độ lộ trình ${count}/${total} ngày`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+        <i style={{ width: `${pct}%` }} />
       </div>
-      <div className="ring" role="img" style={{ ['--p' as string]: `${pct}` }} aria-label={`Hoàn thành ${count}/${total} ngày`}>
-        <span aria-hidden="true">{count}/{total}<small>ngày</small></span>
+      <div className="next">
+        <div>
+          <b>Ngày {next.day}: {next.title}</b>
+          <br /><span className="muted">{next.focus}</span>
+        </div>
       </div>
+      <a className="btn primary block" href={url(`/roadmap/#ngay-${next.day}`)}>Học tiếp bài này <span aria-hidden="true">→</span></a>
     </section>
   );
 }

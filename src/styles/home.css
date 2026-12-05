@@ -1,0 +1,117 @@
+/* =========================================================================
+   Home page (course-platform layout): hero band, "Đang học" continue card,
+   course cards, and the 4-step strip. Reuses the ocean tokens from theme.css;
+   adds only the home-specific gradient. Spec: docs/reports/ux-03a.md §4,
+   reference ui-demo/course-ocean screen #home.
+   ========================================================================= */
+
+:root { --home-hero: linear-gradient(115deg, #061522, #0a3a63 58%, #0a5468); }
+:root[data-theme='light'] { --home-hero: linear-gradient(115deg, #0a2540, #0b4f8a 58%, #0e7490); }
+
+/* ---------- Hero (Starlight splash, restyled) ---------- */
+.hero {
+  background: var(--home-hero);
+  color: #fff;
+  border-radius: var(--radius);
+  padding: clamp(2rem, 5vw, 3.5rem);
+  box-shadow: var(--shadow-2);
+  margin-bottom: var(--space-6);
+}
+.hero h1 { color: #fff; }
+.hero .tagline { color: rgba(255, 255, 255, .85); }
+.hero .sl-link-button.primary { background: #fff; color: #0a2540; border: 1px solid #fff; }
+.hero .sl-link-button.primary:hover { background: var(--sl-color-accent-low); color: #0a2540; }
+.hero .sl-link-button.minimal { color: #fff; border: 1px solid rgba(255, 255, 255, .55); background: transparent; }
+.hero .sl-link-button.minimal:hover { background: rgba(255, 255, 255, .12); border-color: #fff; color: #fff; }
+.hero .sl-link-button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+
+/* ---------- Hero stats strip ---------- */
+.home-stats { list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-6); padding: 0; margin: 0 0 var(--space-6); }
+.home-stats li { margin: 0; display: flex; flex-direction: column; color: var(--text-muted); font-size: .9rem; }
+.home-stats b { color: var(--sl-color-white); font-size: 1.7rem; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+
+/* ---------- "Đang học" continue card (TodayCard, presentation) ---------- */
+.today-card { display: block; border-left: 4px solid var(--sl-color-accent); }
+.today-card .eyebrow { display: block; }
+.today-card .muted { color: var(--text-muted); margin: .25rem 0 0; }
+.today-card .row { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; font-size: .9rem; color: var(--text-muted); margin: .75rem 0 .4rem; }
+.today-card .row .num { color: var(--sl-color-white); font-weight: 700; font-variant-numeric: tabular-nums; }
+.today-card .next { display: flex; gap: .6rem; padding: var(--space-3); margin: var(--space-4) 0 0; border-radius: var(--radius-sm); background: var(--surface-2); font-size: .9rem; line-height: 1.5; }
+.today-card .next b { color: var(--sl-color-white); }
+.today-card .btn.block { display: flex; justify-content: center; width: 100%; }
+
+/* ---------- Progress bar (shared) ---------- */
+.bar { height: 8px; border-radius: var(--radius-pill); background: var(--border); overflow: hidden; }
+.bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--sl-color-accent), var(--accent)); border-radius: inherit; transition: width .3s var(--ease); }
+.bar.thin { height: 5px; }
+
+/* ---------- Section head + filter chips ---------- */
+.home-section { margin: var(--space-6) 0; }
+.section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-5); flex-wrap: wrap; }
+.section-head > * { margin: 0; }
+.section-head h2 { margin: 0; font-size: 1.6rem; border: 0; padding: 0; }
+.section-head p { margin: .25rem 0 0; color: var(--text-muted); }
+.course-filter { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.chip {
+  min-height: 36px; padding: 0 14px; border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong); background: var(--card-bg); color: var(--text-muted);
+  font: inherit; font-size: .9rem; cursor: pointer;
+  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.chip:hover { border-color: var(--sl-color-accent); color: var(--sl-color-white); }
+.chip[aria-pressed='true'] { background: var(--btn-primary-bg); color: #fff; border-color: var(--btn-primary-bg); }
+
+/* ---------- Course cards ---------- */
+.course-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: var(--space-5); }
+.course-grid > * { margin: 0; }
+.course-card {
+  display: flex; flex-direction: column; background: var(--card-bg);
+  border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
+  box-shadow: var(--shadow-1); color: inherit; text-decoration: none;
+  transition: box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.course-card:hover { box-shadow: var(--shadow-2); transform: translateY(-2px); }
+.course-card:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.thumb { position: relative; height: 132px; display: flex; align-items: flex-end; padding: 14px 16px; color: #fff; overflow: hidden; }
+.thumb .code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.6rem; font-weight: 800; letter-spacing: -.02em; position: relative; z-index: 1; }
+.thumb .ver { position: absolute; top: 12px; left: 14px; z-index: 1; font-size: .75rem; font-weight: 700; background: rgba(255, 255, 255, .18); border: 1px solid rgba(255, 255, 255, .35); padding: 1px 8px; border-radius: var(--radius-pill); }
+.thumb svg.motif { position: absolute; right: -14px; bottom: -18px; width: 150px; height: 150px; opacity: .22; stroke: #fff; fill: none; stroke-width: 1.5; }
+.t1 { background: linear-gradient(135deg, #0a2540, #0b5fa5); }
+.t2 { background: linear-gradient(135deg, #0c3358, #0e7490); }
+.t3 { background: linear-gradient(135deg, #0b4f8a, #1d74c4); }
+.t4 { background: linear-gradient(135deg, #12304d, #0b5fa5); }
+.t5 { background: linear-gradient(135deg, #0e4c66, #0e7490); }
+.t6 { background: linear-gradient(135deg, #0a2540, #2c5072); }
+.course-card .body { padding: var(--space-4); display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.course-card .body > * { margin: 0; }
+.course-card h3 { font-size: 1rem; margin: 0; border: 0; padding: 0; }
+.course-card .sub { font-size: .9rem; color: var(--text-muted); margin: 0; }
+.course-card .meta { display: flex; gap: 12px; flex-wrap: wrap; font-size: .8rem; color: var(--text-muted); }
+.course-card .foot { margin-top: auto; padding-top: var(--space-2); }
+.course-card .foot .row { display: flex; justify-content: space-between; font-size: .8rem; color: var(--text-muted); margin-bottom: 6px; }
+.course-card .foot .row b, .course-card .foot .num { color: var(--sl-color-white); font-variant-numeric: tabular-nums; }
+.course-card .cta-line { display: flex; align-items: center; justify-content: space-between; margin-top: var(--space-3); font-weight: 700; font-size: .9rem; color: var(--sl-color-text-accent); }
+
+/* ---------- "Mỗi ngày học thế nào" strip ---------- */
+.how { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-4); list-style: none; padding: 0; margin: 0; }
+.how li { margin: 0; background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-4); }
+.how li b { display: block; margin: 8px 0 2px; color: var(--sl-color-white); }
+.how li span { font-size: .9rem; color: var(--text-muted); }
+.type-ic { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; flex: none; background: var(--sl-color-accent-low); color: var(--sl-color-accent-high); }
+.type-ic.lab { background: var(--ok-bg); color: var(--accent); }
+.type-ic.quiz { background: var(--warn-bg); color: var(--warn); }
+.type-ic svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 50rem) {
+  .how { grid-template-columns: 1fr 1fr; }
+  .home-stats { gap: var(--space-4); }
+}
+@media (max-width: 30rem) {
+  .how { grid-template-columns: 1fr; }
+  .course-grid { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .course-card, .bar > i { transition: none; }
+  .course-card:hover { transform: none; }
+}

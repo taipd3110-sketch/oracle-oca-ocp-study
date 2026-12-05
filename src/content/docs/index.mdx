@@ -1,41 +1,56 @@
 ---
-title: Oracle DBA Study
+title: Ôn thi Oracle DBA, từng bài một
 description: Lộ trình 30 ngày thi OCA/OCP Oracle 19c, bài học, lab, sổ tay lệnh và luyện đề mô phỏng.
 template: splash
 hero:
-  tagline: Lộ trình 30 ngày để thi đậu OCA (1Z0-082) và OCP (1Z0-083) Oracle 19c, kèm lab thực hành và sổ tay cho DBA đi làm.
+  tagline: Học lý thuyết ngắn, làm lab trên database thật, rồi luyện đề theo chủ đề. Tiến độ lưu trên máy bạn, học theo tốc độ của mình.
   actions:
-    - text: Bắt đầu lộ trình
-      link: roadmap/
+    - text: Tiếp tục học
+      link: lessons/oca/01-kien-truc/
       icon: right-arrow
-    - text: Luyện đề (cần đăng nhập)
-      link: luyen-thi/
+      variant: primary
+    - text: Xem lộ trình 30 ngày
+      link: roadmap/
+      icon: open-book
       variant: minimal
 ---
-import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 import TodayCard from '../../components/TodayCard.tsx';
+import CourseCards from '../../components/CourseCards.astro';
+
+<ul class="home-stats" aria-label="Tổng quan nội dung">
+  <li><b>30</b>ngày lộ trình</li>
+  <li><b>25</b>bài học</li>
+  <li><b>23</b>lab thực hành</li>
+  <li><b>6</b>kỳ thi</li>
+</ul>
 
 <TodayCard client:only="react" />
 
-## Học theo mục tiêu
+<CourseCards />
 
-<CardGrid>
-  <Card title="Lộ trình 30 ngày" icon="calendar">
-    Mỗi ngày gồm bài giảng, lab và bộ câu hỏi theo chủ đề. Học linh hoạt, đánh dấu ngày đã xong. [Mở lộ trình](/roadmap/)
-  </Card>
-  <Card title="Luyện đề & thi mô phỏng" icon="pencil">
-    Ngân hàng câu hỏi 1Z0-082/083 đã lọc trùng, có cờ cảnh báo đáp án đáng ngờ, chế độ thi giống phòng thi thật. [Vào luyện thi](/luyen-thi/)
-  </Card>
-  <Card title="Lab thực hành" icon="laptop">
-    Lab từng bước dựa trên Oracle 12c Admin Activity Guide, ghi chú khác biệt 19c. [Xem lab](/labs/)
-  </Card>
-  <Card title="Sổ tay lệnh" icon="seti:shell">
-    Query monitor hằng ngày, PDB, RMAN, Data Pump, user và bảo mật, sao chép bằng một nút. [Mở sổ tay](/commands/)
-  </Card>
-  <Card title="Mô hình triển khai" icon="puzzle">
-    Single instance, Multitenant, ASM/Grid, RAC, Data Guard: định nghĩa, sơ đồ, hướng dẫn cài. [Xem mô hình](/architectures/)
-  </Card>
-  <Card title="Tuning" icon="rocket">
-    SQL tuning, tham số bộ nhớ, phần cứng và hệ điều hành. [Xem tuning](/tuning/)
-  </Card>
-</CardGrid>
+<section class="home-section how-section" aria-labelledby="how-title">
+  <div class="section-head">
+    <div>
+      <h2 id="how-title">Mỗi ngày học thế nào</h2>
+      <p>Một vòng khoảng 1 đến 3 giờ.</p>
+    </div>
+  </div>
+  <ol class="how">
+    <li>
+      <span class="type-ic"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></span>
+      <b>1. Đọc bài</b><span>Lý thuyết ngắn, có ví dụ SQL và mẹo thi.</span>
+    </li>
+    <li>
+      <span class="type-ic lab"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6L4.5 18.5A2 2 0 0 0 6.2 21.5h11.6a2 2 0 0 0 1.7-3L14 9V3"/><path d="M7.5 15h9"/></svg></span>
+      <b>2. Làm lab</b><span>Chạy lệnh trên database thử, đối chiếu kết quả.</span>
+    </li>
+    <li>
+      <span class="type-ic quiz"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 9 1.5 1.5L12 8M8 15l1.5 1.5L12 14M14 9.5h2.5M14 15.5h2.5"/></svg></span>
+      <b>3. Luyện đề</b><span>Câu hỏi theo chủ đề vừa học, có giải thích.</span>
+    </li>
+    <li>
+      <span class="type-ic"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+      <b>4. Đánh dấu xong</b><span>Tiến độ cập nhật trên mọi thiết bị khi đăng nhập.</span>
+    </li>
+  </ol>
+</section>

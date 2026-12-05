@@ -1,0 +1,122 @@
+---
+/** Home-page course grid: the 6 exams from src/data/exams.ts, with lesson/lab
+ * counts derived from the 30-day roadmap and progress read client-side from
+ * localStorage (days completed). Presentation metadata (thumb/motif/filter/tag)
+ * lives here; exam facts come from EXAMS, counts from ROADMAP. */
+import { EXAMS, type ExamCode } from '../data/exams';
+import { ROADMAP } from '../data/roadmap';
+import { url } from '../lib/base';
+
+const MOTIF = {
+  db: '<ellipse cx="75" cy="35" rx="45" ry="16"/><path d="M30 35v70c0 9 20 16 45 16s45-7 45-16V35M30 70c0 9 20 16 45 16s45-7 45-16"/>',
+  wave: '<path d="M0 60c20 0 20-14 40-14s20 14 40 14 20-14 40-14 20 14 40 14M0 90c20 0 20-14 40-14s20 14 40 14 20-14 40-14 20 14 40 14M0 120c20 0 20-14 40-14s20 14 40 14 20-14 40-14 20 14 40 14"/>',
+  grid: '<rect x="20" y="20" width="110" height="110" rx="10"/><path d="M20 56h110M20 92h110M57 20v110M93 20v110"/>',
+};
+
+// Per-exam presentation only; exam numbers/titles come from EXAMS.
+const META: Record<ExamCode, { filter: string; thumb: string; motif: keyof typeof MOTIF; short: string; sub: string; tag?: string; link: string }> = {
+  '1z0-082': { filter: '19c', thumb: 't1', motif: 'db', short: 'Quản trị Oracle Database 19c (OCA)', sub: 'Database Administration I', link: '/roadmap/' },
+  '1z0-083': { filter: '19c', thumb: 't2', motif: 'wave', short: 'Backup, Recovery, Multitenant, Tuning (OCP)', sub: 'Database Administration II', tag: 'Học sau OCA', link: '/roadmap/' },
+  '1z0-071': { filter: 'sql', thumb: 't3', motif: 'grid', short: 'Oracle Database SQL', sub: 'SQL cho DBA và lập trình', tag: 'Chủ yếu luyện đề', link: '/luyen-thi/' },
+  '1z0-062': { filter: '12c', thumb: 't4', motif: 'db', short: 'Cài đặt & quản trị Oracle 12c', sub: 'Installation and Administration', tag: 'Dùng chung bài OCA 19c', link: '/luyen-thi/' },
+  '1z0-061': { filter: '12c', thumb: 't5', motif: 'grid', short: 'SQL cơ bản Oracle 12c', sub: 'SQL Fundamentals', tag: 'Chủ yếu luyện đề', link: '/luyen-thi/' },
+  '1z0-053': { filter: '11g', thumb: 't6', motif: 'wave', short: 'Quản trị Oracle 11g nâng cao', sub: 'Administration II', tag: 'Dùng chung bài OCP 19c', link: '/luyen-thi/' },
+};
+
+const FILTERS = [
+  { id: 'all', label: 'Tất cả' },
+  { id: '19c', label: '19c' },
+  { id: 'sql', label: 'SQL' },
+  { id: '12c', label: '12c' },
+  { id: '11g', label: '11g' },
+];
+
+/** Unique lessons/labs and the day numbers that belong to an exam, from the roadmap. */
+function courseInfo(code: ExamCode) {
+  const days = ROADMAP.filter(d => d.practice?.exam === code);
+  return {
+    lessons: new Set(days.flatMap(d => d.lessons)).size,
+    labs: new Set(days.flatMap(d => d.labs)).size,
+    dayNums: days.map(d => d.day),
+  };
+}
+
+const courses = (Object.keys(EXAMS) as ExamCode[]).map(code => ({
+  code, ...EXAMS[code], ...META[code], ...courseInfo(code),
+}));
+---
+
+<section class="home-section" aria-labelledby="khoa-hoc-title">
+  <div class="section-head">
+    <div>
+      <h2 id="khoa-hoc-title">Khóa học</h2>
+      <p>Mỗi kỳ thi là một khóa: bài học, lab và ngân hàng câu hỏi riêng.</p>
+    </div>
+    <div class="course-filter" role="group" aria-label="Lọc theo phiên bản Oracle">
+      {FILTERS.map((f, i) => (
+        <button class="chip" type="button" data-filter={f.id} aria-pressed={i === 0 ? 'true' : 'false'}>{f.label}</button>
+      ))}
+    </div>
+  </div>
+
+  <div class="course-grid">
+    {courses.map(c => {
+      const hasLessons = c.lessons > 0;
+      return (
+        <a class="course-card" href={url(c.link)} data-filter={c.filter} data-days={c.dayNums.join(',')}>
+          <div class={`thumb ${c.thumb}`}>
+            <span class="ver">Oracle {c.track}</span>
+            <span class="code">{c.code.toUpperCase()}</span>
+            <svg class="motif" viewBox="0 0 150 150" aria-hidden="true" set:html={MOTIF[c.motif]} />
+          </div>
+          <div class="body">
+            <h3>{c.short}</h3>
+            <p class="sub">{c.sub}</p>
+            <div class="meta">
+              <span>{hasLessons ? `${c.lessons} bài` : 'Chủ yếu luyện đề'}</span>
+              {c.labs > 0 && <span>{c.labs} lab</span>}
+              <span>{c.questions} câu · {c.minutes} phút</span>
+            </div>
+            {c.tag ? <div><span class="badge">{c.tag}</span></div> : <div><span class="badge ok">Đang học</span></div>}
+            <div class="foot">
+              <div class="row"><span>Tiến độ</span><b class="num js-card-pct">0%</b></div>
+              <div class="bar thin" role="progressbar" aria-label={`Tiến độ ${c.code.toUpperCase()}`} aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <i class="js-card-bar" style="width:0"></i>
+              </div>
+              <div class="cta-line"><span class="js-card-cta">{c.dayNums.length ? 'Bắt đầu' : 'Luyện đề'}</span><span aria-hidden="true">→</span></div>
+            </div>
+          </div>
+        </a>
+      );
+    })}
+  </div>
+</section>
+
+<script>
+  import { loadProgress } from './quiz-logic';
+
+  // Fill each course card's progress bar from completed roadmap days in localStorage.
+  const p = loadProgress();
+  document.querySelectorAll<HTMLElement>('.course-card[data-days]').forEach(card => {
+    const days = (card.dataset.days ?? '').split(',').filter(Boolean);
+    if (!days.length) return;
+    const done = days.filter(d => p.days[d]).length;
+    const pct = Math.round((done / days.length) * 100);
+    const pctEl = card.querySelector<HTMLElement>('.js-card-pct');
+    const barEl = card.querySelector<HTMLElement>('.js-card-bar');
+    const ctaEl = card.querySelector<HTMLElement>('.js-card-cta');
+    if (pctEl) pctEl.textContent = pct + '%';
+    if (barEl) { barEl.style.width = pct + '%'; barEl.parentElement?.setAttribute('aria-valuenow', String(pct)); }
+    if (ctaEl && pct > 0) ctaEl.textContent = 'Tiếp tục học';
+  });
+
+  // Version filter chips.
+  const chips = Array.from(document.querySelectorAll<HTMLButtonElement>('.course-filter .chip'));
+  const cards = Array.from(document.querySelectorAll<HTMLElement>('.course-card'));
+  chips.forEach(chip => chip.addEventListener('click', () => {
+    chips.forEach(c => c.setAttribute('aria-pressed', 'false'));
+    chip.setAttribute('aria-pressed', 'true');
+    const f = chip.dataset.filter;
+    cards.forEach(card => { card.hidden = f !== 'all' && card.dataset.filter !== f; });
+  }));
+</script>
