@@ -1,21 +1,38 @@
 /* =========================================================================
    Oracle DBA Study: design tokens + component styles.
-   Spec: docs/ui-ux.md. Oracle-inspired red accent on calm neutrals,
-   content-first, readable 1-3 h study sessions. All text pairs meet WCAG AA
-   on both Starlight themes; the exam simulation has its own fixed light palette.
+   Spec: docs/ui-ux.md + docs/reports/ux-03a.md. Ocean-blue palette (navy →
+   teal) on calm surfaces, content-first, readable 1-3 h study sessions. All
+   text pairs meet WCAG AA on both Starlight themes; the exam simulation keeps
+   its own fixed test-centre light palette (ocean primary).
+   Starlight is dark at :root and light at :root[data-theme='light'], so the
+   demo's dark token set lives in :root and its light set in [data-theme].
    ========================================================================= */
 
 /* ---------- 1. Tokens (dark = Starlight default) ---------- */
 :root {
-  /* Starlight accent */
-  --sl-color-accent-low: #3d1310;
-  --sl-color-accent: #e0463a;          /* focus ring / bars: 3.7:1 on card */
-  --sl-color-accent-high: #ffd2cc;     /* accent text */
+  /* Navy ramp ← --sl-color-gray-* + black/white (lightest → darkest) */
+  --sl-color-white: #e6f0f8;
+  --sl-color-gray-1: #c4d5e5;
+  --sl-color-gray-2: #93aac1;
+  --sl-color-gray-3: #5e7793;
+  --sl-color-gray-4: #2c5072;
+  --sl-color-gray-5: #1e3a57;
+  --sl-color-gray-6: #0e1f31;
+  --sl-color-black: #07131f;
+
+  /* Starlight accent ← tint / primary / tint-ink */
+  --sl-color-accent-low: #12304d;
+  --sl-color-accent: #1d6fb8;          /* focus/bars/UI: white label 5.2:1 */
+  --sl-color-accent-high: #a9d4f7;     /* accent text 10.7:1 on card */
+  --sl-color-text-accent: #7cc0f5;     /* links 9.5:1 on bg */
+
+  --accent: #4fc3d6;                   /* teal, end of progress gradient */
+  --focus: #7cc0f5;                    /* focus ring */
 
   /* Semantic status (text-safe on --card-bg, >= 4.5:1) */
-  --ok: #2fb36a;   --ok-bg: rgba(47, 179, 106, .14);
-  --bad: #f07070;  --bad-bg: rgba(240, 112, 112, .14);
-  --warn: #e5a823; --warn-bg: rgba(229, 168, 35, .14);
+  --ok: #46c37b;   --ok-bg: rgba(70, 195, 123, .14);
+  --bad: #f28b82;  --bad-bg: rgba(242, 139, 130, .14);
+  --warn: #e8b341; --warn-bg: rgba(232, 179, 65, .14);
 
   /* Surfaces */
   --card-bg: var(--sl-color-gray-6);
@@ -25,8 +42,8 @@
   --text-muted: var(--sl-color-gray-2);
 
   /* Buttons (white label >= 4.5:1) */
-  --btn-primary-bg: #cf3d32;
-  --btn-primary-hover: #b8342a;
+  --btn-primary-bg: #1d6fb8;
+  --btn-primary-hover: #185f9e;
   --btn-danger-bg: #b42318;
 
   /* Shape, depth, spacing, motion */
@@ -42,13 +59,28 @@
   --dur: .18s;
 }
 :root[data-theme='light'] {
-  --sl-color-accent-low: #ffe1dd;
-  --sl-color-accent: #c0362c;          /* 5.5:1 on white */
-  --sl-color-accent-high: #5c1510;
+  /* Navy ramp (darkest → lightest) */
+  --sl-color-white: #0b1f33;
+  --sl-color-gray-1: #2a4460;
+  --sl-color-gray-2: #3d5775;
+  --sl-color-gray-3: #4f6680;
+  --sl-color-gray-4: #b5c8db;
+  --sl-color-gray-5: #d6e2ee;
+  --sl-color-gray-6: #eef4fa;
+  --sl-color-gray-7: #f4f8fc;
+  --sl-color-black: #ffffff;
 
-  --ok: #15803d;   --ok-bg: rgba(21, 128, 61, .10);
-  --bad: #b42318;  --bad-bg: rgba(180, 35, 24, .08);
-  --warn: #9a6700; --warn-bg: rgba(154, 103, 0, .10);
+  --sl-color-accent-low: #e3f0fb;
+  --sl-color-accent: #0b5fa5;          /* white label 6.6:1 */
+  --sl-color-accent-high: #0b4f8a;
+  --sl-color-text-accent: #0b5fa5;     /* links 6.6:1 on white */
+
+  --accent: #0e7490;
+  --focus: #1d74c4;
+
+  --ok: #15803d;   --ok-bg: #e8f5ec;
+  --bad: #b42318;  --bad-bg: #fdecea;
+  --warn: #8a5a00; --warn-bg: #fff4d6;
 
   --card-bg: #fff;
   --surface-2: var(--sl-color-gray-7);
@@ -56,12 +88,18 @@
   --border-strong: var(--sl-color-gray-4);
   --text-muted: var(--sl-color-gray-3);
 
-  --btn-primary-bg: #c0362c;
-  --btn-primary-hover: #a42d24;
+  --btn-primary-bg: #0b5fa5;
+  --btn-primary-hover: #094e89;
 
-  --shadow-1: 0 1px 2px rgba(16, 24, 40, .06);
-  --shadow-2: 0 8px 24px rgba(16, 24, 40, .10);
+  --shadow-1: 0 1px 2px rgba(11, 31, 51, .06);
+  --shadow-2: 0 8px 24px rgba(11, 31, 51, .12);
 }
+
+/* ---------- 1b. Header chrome + code-block frame ---------- */
+.header { box-shadow: var(--shadow-1); }
+site-search button { border-radius: var(--radius-pill); }
+.expressive-code { --ec-brdCol: var(--sl-color-accent-low); --ec-brdRad: var(--radius); }
+.expressive-code .frame pre { border-color: var(--sl-color-accent-low); }
 
 /* ---------- 2. Base controls (scoped to React islands; Starlight UI untouched) ---------- */
 :where(.quiz-card, .sim, .sim-page, .roadmap, .today-card, .auth-status) button {
@@ -78,8 +116,8 @@
 :where(.quiz-card, .sim, .sim-page, .roadmap, .today-card, .auth-status) button.primary:hover:not(:disabled) { background: var(--btn-primary-hover); border-color: var(--btn-primary-hover); }
 :where(.quiz-card, .sim, .sim-page, .roadmap, .today-card, .auth-status) button.danger { background: var(--btn-danger-bg); border-color: var(--btn-danger-bg); color: #fff; font-weight: 600; }
 :where(.quiz-card, .sim, .sim-page, .roadmap, .today-card, .auth-status) button.link { background: none; border: 0; padding: 0; min-height: 0; text-align: left; color: var(--sl-color-text-accent); text-decoration: underline; text-underline-offset: 2px; }
-:focus-visible { outline: 2px solid var(--sl-color-accent); outline-offset: 2px; }
-:where(.quiz-card, .sim, .sim-page, .roadmap, .today-card, .auth-status) button:focus-visible, .btn:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--sl-color-accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:where(.quiz-card, .sim, .sim-page, .roadmap, .today-card, .auth-status) button:focus-visible, .btn:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
 /* Starlight adds margin-top between markdown siblings; reset inside our flex/grid rows */
 :is(.btn-row, .mode-row, .nav, .grid, .sim-grid, .sim-filters, .sim-legend, .sim-legend li, .sim-bar, .sim-foot, .sim, .links, .day-head, .quiz-top, .auth-status, .verdict, .opt, .today-card, .roadmap ol.days li) > * { margin-top: 0; margin-bottom: 0; }
@@ -95,16 +133,16 @@
 .badge.ok { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
 .badge.bad { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
 .badge.warn { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
-.badge-ai { color: var(--sl-color-accent-high); border-color: var(--sl-color-accent); background: var(--sl-color-accent-low); cursor: help; }
+.badge-ai { color: #fff; border: 0; background: linear-gradient(90deg, #0b5fa5, #0e7490); letter-spacing: .04em; cursor: help; }
 .badge-reviewed { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
 
 .progress { height: 6px; background: var(--border); border-radius: var(--radius-pill); overflow: hidden; }
-.progress > div { height: 100%; background: var(--sl-color-accent); border-radius: inherit; transition: width .3s var(--ease); }
+.progress > div { height: 100%; background: linear-gradient(90deg, var(--sl-color-accent), var(--accent)); border-radius: inherit; transition: width .3s var(--ease); }
 
 .table-wrap { overflow-x: auto; margin: var(--space-4) 0; }
 .table-wrap table { display: table; width: 100%; margin: 0; }
 .meter { display: inline-block; vertical-align: middle; width: 5rem; height: 6px; margin-right: .5rem; border-radius: var(--radius-pill); background: var(--border); overflow: hidden; }
-.meter > i { display: block; height: 100%; background: var(--sl-color-accent); }
+.meter > i { display: block; height: 100%; background: linear-gradient(90deg, var(--sl-color-accent), var(--accent)); }
 
 /* ---------- 3. Today card (home) ---------- */
 .today-card {
@@ -235,7 +273,7 @@
   --border: #c4c9d0; --border-strong: #8d95a0;
   --card-bg: #fff; --surface-2: #fff;
   --text-muted: #4a5360;
-  --sl-color-accent: #1d4f91; --sl-color-accent-low: #e8f0fb;
+  --sl-color-accent: #0b5fa5; --sl-color-accent-low: #e3f0fb;
   --sl-color-white: #1b1f24;
   position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; margin: 0;
   color-scheme: light; background: #f4f5f7; color: #1b1f24;
@@ -245,12 +283,12 @@ html:has(.sim), body:has(.sim) { overflow: hidden; }
 /* Starlight's .main-pane sets isolation:isolate, which traps the fixed overlay under header/sidebar */
 .main-pane:has(.sim) { isolation: auto; }
 .sim button { background: #fff; color: #1b1f24; border-color: #a9b0ba; border-radius: 4px; }
-.sim button:hover:not(:disabled) { border-color: #1d4f91; background: #f0f4fa; }
-.sim button.primary { background: #1d4f91; border-color: #1d4f91; color: #fff; }
-.sim button.primary:hover:not(:disabled) { background: #163d70; }
+.sim button:hover:not(:disabled) { border-color: #0b5fa5; background: #f0f4fa; }
+.sim button.primary { background: #0b5fa5; border-color: #0b5fa5; color: #fff; }
+.sim button.primary:hover:not(:disabled) { background: #094e89; }
 .sim button.danger { background: #b42318; border-color: #b42318; color: #fff; }
 .sim button.danger:hover:not(:disabled) { background: #921c13; }
-.sim button.active { background: #1d4f91; border-color: #1d4f91; color: #fff; }
+.sim button.active { background: #0b5fa5; border-color: #0b5fa5; color: #fff; }
 .sim-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: .65rem 1.25rem; background: #1d2b3a; color: #fff; font-size: .95rem; }
 .sim-title { font-weight: 600; }
 .sim-time { font-variant-numeric: tabular-nums; padding: .15rem .6rem; border-radius: 4px; }
@@ -263,9 +301,9 @@ html:has(.sim), body:has(.sim) { overflow: hidden; }
 .sim-options li { margin: .5rem 0; }
 .sim-options label { display: flex; gap: .75rem; align-items: flex-start; min-height: var(--tap); padding: .75rem 1rem; border: 1px solid #c4c9d0; border-radius: 4px; background: #fff; cursor: pointer; line-height: 1.5; }
 .sim-options label:hover { border-color: #8d95a0; }
-.sim-options label:focus-within { outline: 3px solid #1d4f91; outline-offset: 1px; }
-.sim-options label.selected { border-color: #1d4f91; background: #e8f0fb; }
-.sim-options input { margin-top: .3rem; width: 1.05rem; height: 1.05rem; accent-color: #1d4f91; flex: none; }
+.sim-options label:focus-within { outline: 3px solid #0b5fa5; outline-offset: 1px; }
+.sim-options label.selected { border-color: #0b5fa5; background: #e3f0fb; }
+.sim-options input { margin-top: .3rem; width: 1.05rem; height: 1.05rem; accent-color: #0b5fa5; flex: none; }
 .sim .mark {
   float: right; display: inline-flex; align-items: center; gap: .5rem; min-height: var(--tap);
   padding: 0 .9rem; border: 1px solid #a9b0ba; border-radius: 4px; background: #fff;
@@ -273,7 +311,7 @@ html:has(.sim), body:has(.sim) { overflow: hidden; }
 }
 .sim .mark:has(input:checked) { background: #fff4d6; border-color: #8a5a00; color: #5c3c00; }
 .sim .mark input { accent-color: #8a5a00; width: 1.05rem; height: 1.05rem; }
-.sim .mark:focus-within { outline: 3px solid #1d4f91; outline-offset: 2px; }
+.sim .mark:focus-within { outline: 3px solid #0b5fa5; outline-offset: 2px; }
 .sim .hint { color: #8a5a00; }
 .sim .stem:focus { outline: none; }
 .sim-keys { padding: .3rem 1.25rem; background: #e3e6ea; color: #4a5360; font-size: .8rem; text-align: center; }

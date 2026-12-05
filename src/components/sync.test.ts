@@ -33,7 +33,7 @@ vi.stubGlobal('localStorage', {
 });
 
 import { mergeProgress, syncProgress } from './sync';
-import { emptyProgress, recordAnswer, toggleStarred, toggleDay, loadProgress, saveProgress, type Progress } from './quiz-logic';
+import { emptyProgress, recordAnswer, toggleStarred, toggleDay, toggleItem, loadProgress, saveProgress, type Progress } from './quiz-logic';
 
 describe('mergeProgress', () => {
   it('unstar survives merge with a device that still has the star', () => {
@@ -52,6 +52,22 @@ describe('mergeProgress', () => {
     expect(mergeProgress(mine, other).updated?.['days:5']).toBe(200);
   });
 
+  it('untick of a lesson/lab item survives merge, and a newer re-tick wins', () => {
+    const other = toggleItem(emptyProgress(), 'sql/select', 100);
+    const mine = toggleItem(other, 'sql/select', 200);   // unticked later
+    expect(mergeProgress(other, mine).items['sql/select']).toBeUndefined();
+    expect(mergeProgress(mine, other).items['sql/select']).toBeUndefined();
+    expect(mergeProgress(mine, other).updated?.['items:sql/select']).toBe(200);
+    // a later re-tick elsewhere beats the tombstone
+    expect(mergeProgress(mine, toggleItem(emptyProgress(), 'sql/select', 300)).items['sql/select']).toBe(true);
+  });
+
+  it('merges items from two devices by newest per-key timestamp', () => {
+    const a = toggleItem(toggleItem(emptyProgress(), 'x', 10), 'y', 10);
+    const b = toggleItem(emptyProgress(), 'z', 20);
+    expect(mergeProgress(a, b).items).toEqual({ x: true, y: true, z: true });
+  });
+
   it('a wrong answer cleared by a later right answer survives merge', () => {
     const other = recordAnswer(emptyProgress(), 'q1', false, 100);
     const mine = recordAnswer(other, 'q1', true, 200);
@@ -63,7 +79,7 @@ describe('mergeProgress', () => {
   });
 
   it('merges old-format progress without `updated` (union / max)', () => {
-    const old = { wrong: { a: 2 }, right: { a: 1 }, starred: { s: true }, exams: [], days: { '1': true } } as Progress;
+    const old = { wrong: { a: 2 }, right: { a: 1 }, starred: { s: true }, exams: [], days: { '1': true } } as unknown as Progress;
     const cur = toggleDay(recordAnswer(emptyProgress(), 'b', false, 100), 2, 100);
     const m = mergeProgress(old, cur);
     expect(m.wrong).toEqual({ a: 2, b: 1 });
@@ -134,6 +150,37 @@ describe('syncProgress race with local writes (SYNC-07)', () => {
     expect(r.progress.wrong.q9).toBe(1);
     expect((db.upserted[0] as Progress).starred.q3).toBe(true);
     expect(loadProgress()).toEqual(r.progress);
+  });
+
+  it('keeps a lesson item ticked while the first sync is uploading, and uploads it next (D-17)', async () => {
+    const g = gate(); db.holdUpsert = g.wait; db.onUpsert = g.hit;
+    let state = loadProgress();
+    const pending = syncProgress();
+    await g.reached;
+    // Learner ticks a lesson checkbox before the sync resolves.
+    state = toggleItem(state, 'sql/joins', 30); saveProgress(state);
+    g.open();
+    const r = await pending;
+    state = r.progress;
+    expect(r.synced).toBe(true);
+    expect(state.items['sql/joins']).toBe(true);          // the tick is not overwritten by the older merged snapshot
+    expect(state.updated?.['items:sql/joins']).toBe(30);
+    expect(state.wrong.q9).toBe(1);                        // remote data still merged in
+    expect(state.starred.q0).toBe(true);
+    expect(loadProgress()).toEqual(state);
+  });
+
+  it('an untick of a lesson item made during the upload beats the merged snapshot', async () => {
+    const g = gate(); db.holdUpsert = g.wait; db.onUpsert = g.hit;
+    saveProgress(toggleItem(loadProgress(), 'db/rman', 15));   // item ticked before the sync
+    let state = loadProgress();
+    const pending = syncProgress();
+    await g.reached;
+    state = toggleItem(state, 'db/rman', 30); saveProgress(state);   // untick = tombstone, newer than merged
+    g.open();
+    const r = await pending;
+    expect(r.progress.items['db/rman']).toBeUndefined();
+    expect(r.progress.wrong.q9).toBe(1);
   });
 
   it('a later local change (unstar) made during the upload beats the merged snapshot', async () => {

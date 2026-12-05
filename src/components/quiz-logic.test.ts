@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isCorrect, score, buildExam, recordAnswer, emptyProgress, type Question } from './quiz-logic';
+import { isCorrect, score, buildExam, recordAnswer, emptyProgress, toggleItem, isItemDone, countDoneItems, type Question } from './quiz-logic';
 
 const q = (id: string, answer: string[], topic = 'sql'): Question => ({
   id, exam: '1z0-082', stem: 's', options: ['A', 'B', 'C', 'D'].map(k => ({ key: k, text: k })),
@@ -75,5 +75,33 @@ describe('quiz logic', () => {
     expect(p.wrong.x).toBe(1);
     p = recordAnswer(p, 'x', true);
     expect(p.wrong.x).toBeUndefined(); expect(p.right.x).toBe(1);
+  });
+});
+
+describe('lesson/lab items', () => {
+  it('toggles a slug done then undone, stamping a per-key timestamp', () => {
+    let p = toggleItem(emptyProgress(), 'sql/select', 100);
+    expect(isItemDone(p, 'sql/select')).toBe(true);
+    expect(p.items['sql/select']).toBe(true);
+    expect(p.updated?.['items:sql/select']).toBe(100);
+    p = toggleItem(p, 'sql/select', 200);                // untick = tombstone (key removed)
+    expect(isItemDone(p, 'sql/select')).toBe(false);
+    expect(p.items['sql/select']).toBeUndefined();
+    expect(p.updated?.['items:sql/select']).toBe(200);
+  });
+
+  it('isItemDone is false for unknown slugs and tolerates old data missing `items`', () => {
+    expect(isItemDone(emptyProgress(), 'nope')).toBe(false);
+    expect(isItemDone({ items: undefined } as never, 'nope')).toBe(false);
+  });
+
+  it('counts done items among a given slug list, ignoring others and dupes', () => {
+    let p = toggleItem(emptyProgress(), 'a', 1);
+    p = toggleItem(p, 'b', 1);
+    p = toggleItem(p, 'z', 1);                            // not in the course list below
+    expect(countDoneItems(p, ['a', 'b', 'c'])).toBe(2);  // 'z' excluded, 'c' not done
+    expect(countDoneItems(p, ['a', 'a', 'b'])).toBe(2);  // duplicate slug counted once
+    expect(countDoneItems(emptyProgress(), ['a', 'b'])).toBe(0);
+    expect(countDoneItems({ items: undefined } as never, ['a'])).toBe(0);
   });
 });

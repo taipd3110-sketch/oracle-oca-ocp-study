@@ -1,11 +1,11 @@
 import { type Progress, loadProgress, saveProgress, emptyProgress } from './quiz-logic';
 import { supabase } from '../lib/supabase';
 
-type Field = 'starred' | 'days' | 'wrong';
+type Field = 'starred' | 'days' | 'items' | 'wrong';
 
 /**
  * Merge two progress snapshots.
- * starred/days/wrong: per key, the side with the newer `updated["<field>:<key>"]` wins, including removals
+ * starred/days/items/wrong: per key, the side with the newer `updated["<field>:<key>"]` wins, including removals
  * (key absent = tombstone). Equal/missing timestamps (old-format data) fall back to union / max.
  * right: max per key. exams: union, de-duplicated by exam+date.
  */
@@ -39,6 +39,7 @@ export function mergeProgress(a: Progress, b: Progress): Progress {
     wrong: field('wrong', a.wrong ?? {}, b.wrong ?? {}, max),
     starred: field('starred', a.starred ?? {}, b.starred ?? {}, union),
     days: field('days', a.days ?? {}, b.days ?? {}, union),
+    items: field('items', a.items ?? {}, b.items ?? {}, union),
     exams,
     updated,
   };

@@ -73,10 +73,11 @@ export interface Progress {
   starred: Record<string, true>;
   exams: { exam: string; date: string; pct: number; correct: number; total: number }[];
   days: Record<string, true>;         // roadmap days completed
-  /** ms timestamp of the last change per key ("days:5", "starred:<id>", "wrong:<id>"); a key absent from its map is a tombstone. Optional for old stored data. */
+  items: Record<string, true>;        // lessons/labs completed, keyed by slug
+  /** ms timestamp of the last change per key ("days:5", "items:<slug>", "starred:<id>", "wrong:<id>"); a key absent from its map is a tombstone. Optional for old stored data. */
   updated?: Record<string, number>;
 }
-export const emptyProgress = (): Progress => ({ wrong: {}, right: {}, starred: {}, exams: [], days: {}, updated: {} });
+export const emptyProgress = (): Progress => ({ wrong: {}, right: {}, starred: {}, exams: [], days: {}, items: {}, updated: {} });
 
 export function loadProgress(): Progress {
   if (typeof localStorage === 'undefined') return emptyProgress();
@@ -93,10 +94,19 @@ export function recordAnswer(p: Progress, id: string, ok: boolean, now = Date.no
   else n.wrong[id] = (n.wrong[id] ?? 0) + 1;
   return n;
 }
-function toggleKey(p: Progress, field: 'starred' | 'days', key: string, now: number): Progress {
+function toggleKey(p: Progress, field: 'starred' | 'days' | 'items', key: string, now: number): Progress {
   const m: Record<string, true> = { ...p[field] };
   if (m[key]) delete m[key]; else m[key] = true;
   return { ...p, [field]: m, updated: { ...p.updated, [`${field}:${key}`]: now } };
 }
 export const toggleStarred = (p: Progress, id: string, now = Date.now()) => toggleKey(p, 'starred', id, now);
 export const toggleDay = (p: Progress, day: number | string, now = Date.now()) => toggleKey(p, 'days', String(day), now);
+/** Toggle completion of a lesson/lab by its slug (mirrors `days`: tombstone + per-key timestamp). */
+export const toggleItem = (p: Progress, slug: string, now = Date.now()) => toggleKey(p, 'items', slug, now);
+/** Whether a lesson/lab slug is marked done. */
+export const isItemDone = (p: Progress, slug: string): boolean => p.items?.[slug] === true;
+/** Count how many of `slugs` are marked done (for course %). Duplicate slugs are counted once. */
+export const countDoneItems = (p: Progress, slugs: string[]): number => {
+  const items = p.items ?? {};
+  return new Set(slugs.filter(s => items[s] === true)).size;
+};
