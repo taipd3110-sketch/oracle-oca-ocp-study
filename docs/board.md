@@ -1,13 +1,82 @@
-# Bảng giao việc
+# Bảng giao việc (task nhỏ)
 
-| Đợt | Agent | Đầu việc | Đầu ra | Trạng thái |
-| --- | --- | --- | --- | --- |
-| 1 | BA | Chốt yêu cầu, user story, luồng nghiệp vụ, backlog | docs/requirements.md, user-flows.md, backlog.md | Đang làm |
-| 1 | SA | Kiến trúc tổng quan, thiết kế chi tiết, ADR, review bảo mật | docs/architecture.md, design-detail.md, adr/, security-review.md | Đang làm |
-| 1 | UI/UX | Design system, wireframe 8 màn, chỉnh giao diện | docs/ui-ux.md, src/styles/theme.css | Đang làm |
-| 1 | DBA-OCA | 12 bài OCA (ngày 1-12) | src/content/docs/lessons/oca/ | Đang làm |
-| 1 | DBA-OCP | 11 bài OCP (ngày 15-26) | src/content/docs/lessons/ocp/ | Đang làm |
-| 1 | DBA-Lab | 21 lab từ Activity Guide + lab PDB | src/content/docs/labs/ | Đang làm |
-| 1 | DBA-Ref | Sổ tay lệnh, mô hình triển khai, tuning, thuật ngữ | commands/, architectures/, tuning/, glossary.md | Đang làm |
-| 2 | Dev | Sửa lỗi theo SA, BA, UI/UX | src/ | Chờ đợt 1 |
-| 2 | Tester | Test plan, chạy test, báo cáo lỗi | docs/test-plan.md, test-report.md | Chờ đợt 1 |
+Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay; nếu agent bị ngắt, task giữ trạng thái "Đang làm" và được giao lại từ đầu. Trạng thái: Xong · Đang làm · Chờ · Chờ Tai.
+
+## Đợt 0-1 (đã xong)
+| ID | Agent | Task | Trạng thái |
+| --- | --- | --- | --- |
+| S-01 | Điều phối | Khảo sát tài liệu, plan, chốt yêu cầu | Xong |
+| S-02 | Điều phối | Parse 6 ngân hàng câu hỏi (082, 083, 071, 062, 061, 053) | Xong |
+| S-03 | Điều phối | Khung web, lộ trình, luyện tập, thi mô phỏng, Supabase | Xong |
+| BA-01 | BA | requirements, user-flows, backlog (55 story) | Xong |
+| SA-01 | SA | architecture, design-detail, 6 ADR, security-review | Xong |
+| UX-01 | UI/UX | ui-ux.md, chỉnh giao diện, sửa lỗi lớp thi mô phỏng | Xong |
+| C-OCA-01..12 | DBA-OCA | 12 bài OCA | Xong |
+| C-OCP-01..10 | DBA-OCP | 10 bài OCP | Xong |
+| C-LAB-02..18 | DBA-Lab | 17 lab | Xong |
+| C-CMD-01..11 | DBA-Ref | 11 trang sổ tay lệnh | Xong |
+| C-ARC-01..7 | DBA-Ref | 7 trang mô hình triển khai | Xong |
+| C-TUN-01 | DBA-Ref | Tuning: SQL tuning | Xong |
+
+## Đợt 2: nội dung còn thiếu (mỗi dòng 1 task)
+| ID | Agent | Task | Trạng thái |
+| --- | --- | --- | --- |
+| C-OCP-11 | DBA | Bài 11 Data Guard, RAC tổng quan | Chờ |
+| C-LAB-19 | DBA | Lab 19 SQL tuning | Chờ |
+| C-LAB-20 | DBA | Lab 20 Resource Manager | Chờ |
+| C-LAB-21 | DBA | Lab 21 Scheduler | Chờ |
+| C-LAB-22 | DBA | Lab PDB | Chờ |
+| C-LAB-23 | DBA | Lab monitor hằng ngày | Chờ |
+| C-TUN-02 | DBA | Tuning tham số bộ nhớ | Chờ |
+| C-TUN-03 | DBA | Tuning phần cứng & OS | Chờ |
+| C-TUN-04 | DBA | Đọc AWR/ASH/ADDM | Chờ |
+| C-TUN-05 | DBA | Wait events | Chờ |
+| C-GLO-01 | DBA | Thuật ngữ A-M | Chờ |
+| C-GLO-02 | DBA | Thuật ngữ N-Z | Chờ |
+
+## Đợt 2: UI/UX (chờ Tai duyệt)
+| ID | Agent | Task | Trạng thái |
+| --- | --- | --- | --- |
+| UX-02 | UI/UX | Trang demo 3 phương án style để Tai chọn | Chờ |
+| UX-03 | UI/UX | Áp style Tai chọn | Chờ Tai |
+
+## Đợt 2: Dev (từ báo cáo SA/BA/UI-UX)
+| ID | Agent | Task | Trạng thái |
+| --- | --- | --- | --- |
+| D-01 | Dev | Xóa dist/dump khi build local + CI quét nội dung | Chờ |
+| D-02 | Dev | Siết RLS (email_confirmed_at, revoke anon) | Chờ |
+| D-03 | Dev | Đồng bộ: bỏ tích/bỏ sao không bị hồi lại; Roadmap/Today đồng bộ khi mở | Chờ |
+| D-04 | Dev | Đẩy tiến độ khi rời trang, báo lỗi đồng bộ | Chờ |
+| D-05 | Dev | Thi mô phỏng không mất bài khi tải lại trang | Chờ |
+| D-06 | Dev | Đề thi chia theo chủ đề | Chờ |
+| D-07 | Dev | Score Report: nút ôn câu sai + link bài học chủ đề yếu | Chờ |
+| D-08 | Dev | Hiện giải thích tiếng Việt (note) + nhãn AI / Đã rà soát | Chờ |
+| D-09 | Dev | Tổng kết sau phiên luyện tập | Chờ |
+| D-10 | Dev | Thông báo rõ khi email chưa được cấp quyền | Chờ |
+| D-11 | Dev | Trang nhập: kiểm tra schema + hỏi trước khi ghi đè | Chờ |
+| D-12 | Dev | Bỏ nhánh thi cũ trong Quiz, thay confirm() | Chờ |
+| D-13 | Dev | Hộp thoại End Exam giữ focus, Esc, phím tắt | Chờ |
+| D-14 | Dev | CI dừng nếu thiếu biến Supabase | Chờ |
+| D-15 | Dev | Test cho mergeProgress, buildExam | Chờ |
+| D-16 | Dev | Cập nhật skill (bỏ Cloudflare), thêm build_banks.sh | Chờ |
+
+## Đợt 2: Ngân hàng câu hỏi
+| ID | Agent | Task | Trạng thái |
+| --- | --- | --- | --- |
+| Q-01 | Dev | Sửa parser dính dòng SQL | Chờ |
+| Q-02 | Dev | Khôi phục câu bị sót (082 #50, 64, 71; 083 23q #5, 12, 27) | Chờ |
+| Q-03 | Dev | Lấy đáp án bộ 72q (docx/pdf đánh dấu bằng định dạng) và 1Z0-060 | Chờ |
+| Q-10..21 | DBA | Giải thích tiếng Việt (AI) cho 082, mỗi chủ đề 1 task | Chờ |
+| Q-30..42 | DBA | Giải thích tiếng Việt (AI) cho 083, mỗi chủ đề 1 task | Chờ |
+
+## Đợt 3: Test và deploy
+| ID | Agent | Task | Trạng thái |
+| --- | --- | --- | --- |
+| T-01 | Tester | Test plan | Chờ |
+| T-02 | Tester | Script kiểm tra link nội bộ | Chờ |
+| T-03 | Tester | E2E: lộ trình, luyện tập, thi mô phỏng | Chờ |
+| T-04 | Tester | Soát 20 câu ngẫu nhiên so với nguồn | Chờ |
+| P-01 | Tai | Chọn cách host + tạo repo trống | Chờ Tai |
+| P-02 | Tai | Tạo project Supabase free, gửi URL + anon key | Chờ Tai |
+| P-03 | Điều phối | Push code, bật Pages, cấu hình biến | Chờ |
+| P-04 | Điều phối | Hướng dẫn cấu hình Supabase (schema, email template, redirect) | Chờ |
