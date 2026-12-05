@@ -53,13 +53,13 @@ Quy tắc: mỗi agent nhận **1 task** một lần; xong task là commit ngay;
 | D-08 | Dev | Hiện giải thích tiếng Việt (note) + nhãn AI / Đã rà soát | Xong |
 | D-09 | Dev | Tổng kết sau phiên luyện tập | Chờ |
 | D-10 | Dev | Thông báo rõ khi email chưa được cấp quyền | Xong |
-| D-11 | Dev | Trang nhập: kiểm tra schema + hỏi trước khi ghi đè | Chờ |
+| D-11 | Dev | Trang nhập: kiểm tra schema + hỏi trước khi ghi đè | Xong |
 | D-12 | Dev | Bỏ nhánh thi cũ trong Quiz, thay confirm() | Chờ |
-| D-13 | Dev | Hộp thoại End Exam giữ focus, Esc, phím tắt | Chờ |
-| D-14 | Dev | CI dừng nếu thiếu biến Supabase | Chờ |
-| D-15 | Dev | Test cho mergeProgress, buildExam | Chờ |
+| D-13 | Dev | Hộp thoại End Exam giữ focus, Esc, phím tắt | Xong |
+| D-14 | Dev | CI dừng nếu thiếu biến Supabase | Xong |
+| D-15 | Dev | Test cho mergeProgress, buildExam | Xong |
 | D-17 | Dev | Lần đồng bộ đầu ở trang luyện đề không ghi đè câu vừa trả lời (SYNC-07) | Chờ |
-| D-16 | Dev | Cập nhật skill (bỏ Cloudflare), thêm build_banks.sh | Chờ |
+| D-16 | Dev | Cập nhật skill (bỏ Cloudflare), thêm build_banks.sh | Xong |
 
 ## Đợt 2: Ngân hàng câu hỏi
 | ID | Agent | Task | Trạng thái |
