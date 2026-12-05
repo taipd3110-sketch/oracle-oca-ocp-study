@@ -1,0 +1,485 @@
+---
+title: "Lab 21 · Oracle Scheduler: program, schedule, job, lightweight job, job class và window"
+description: Tạo program, schedule và job bằng DBMS_SCHEDULER trong PDB ORCLPDB1, chạy job PL/SQL block và stored procedure, tạo lightweight job, gắn job class và window với Resource Manager, chạy/dừng job thủ công và theo dõi qua các view USER_SCHEDULER_*. Khoảng 60 phút.
+sidebar:
+  order: 21
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Thời lượng:** ~60 phút · **Bài học:** [/lessons/ocp/09-resource-manager-scheduler/](/lessons/ocp/09-resource-manager-scheduler/) · **Chủ đề thi:** 1Z0-082 – Automating Tasks with the Scheduler; 1Z0-083 – Resource Manager và Scheduler
+
+## Mục tiêu
+
+- Phân biệt ba thành phần cơ bản: **program** (làm gì), **schedule** (khi nào), **job** (gắn hai thứ đó lại và thực sự chạy).
+- Tạo job "tự chứa" (inline) kiểu `PLSQL_BLOCK` và `STORED_PROCEDURE`.
+- Tạo job dùng program + schedule có sẵn, rồi đổi schedule mà không phải sửa job.
+- Tạo lightweight job từ một program làm job template.
+- Tạo job class gắn với consumer group và window gắn với resource plan (liên hệ Resource Manager).
+- Chạy, dừng, tắt/bật job; đọc `USER_SCHEDULER_JOBS`, `USER_SCHEDULER_JOB_RUN_DETAILS`, `USER_SCHEDULER_JOB_LOG`.
+
+## Chuẩn bị
+
+- CDB `ORCLCDB`, PDB `ORCLPDB1` đang mở; user `DBA1` (role DBA) trong ORCLPDB1 như các lab trước.
+- Activity Guide 12c làm phần lớn bằng Enterprise Manager Cloud Control trên database `orcl`, job thuộc schema `HR`, lightweight job thuộc `SYSTEM`. Lab này làm hoàn toàn bằng SQL*Plus và tự tạo user `SCHED_LAB` để dọn dẹp gọn.
+- Tham số `JOB_QUEUE_PROCESSES` phải khác 0, nếu bằng 0 thì không job nào chạy.
+
+```sql
+$ sqlplus dba1/oracle_4U@localhost:1521/orclpdb1
+SQL> SHOW PARAMETER job_queue_processes
+NAME                    TYPE     VALUE
+----------------------- -------- -----
+job_queue_processes     integer  ...      -- phải > 0
+```
+
+<Aside>
+Script gốc trong `P21/`: `prog_1.sql` xóa rồi tạo program `SYSTEM.PROG_1` kiểu `PLSQL_BLOCK`, ghi một dòng `('LWT','DONE',SYSTIMESTAMP)` vào bảng `TEST_LOG`; `my_lwt_job.sql` xóa rồi tạo job `SYSTEM.MY_LWT_JOB` với `job_style => 'LIGHTWEIGHT'`, dùng `PROG_1`, class `DEFAULT_JOB_CLASS`, lặp `FREQ=DAILY;INTERVAL=2`. Lỗi ORA-27476 / ORA-27475 ở lần chạy đầu là bình thường (đối tượng chưa tồn tại để xóa). Phần D bên dưới làm lại ý tưởng này trong schema `SCHED_LAB`.
+</Aside>
+
+## Các bước
+
+### Phần A – User và bảng log
+
+<Steps>
+
+1. **Tạo user SCHED_LAB với quyền tối thiểu**
+
+   ```sql
+   SQL> CREATE USER sched_lab IDENTIFIED BY oracle_4U
+          DEFAULT TABLESPACE users QUOTA 50M ON users;
+   SQL> GRANT CREATE SESSION, CREATE TABLE, CREATE PROCEDURE, CREATE JOB TO sched_lab;
+   SQL> GRANT SELECT ON sys.v_$session TO sched_lab;   -- PL/SQL cần grant trực tiếp, không qua role
+   ```
+
+   Kết quả mong đợi: `User created.` và các dòng `Grant succeeded.`
+
+   Kiểm tra: `SELECT privilege FROM dba_sys_privs WHERE grantee = 'SCHED_LAB';` phải có `CREATE JOB`. Quyền `CREATE JOB` chỉ cho phép tạo job trong schema của chính mình; tạo job class, window cần `MANAGE SCHEDULER` (DBA1 đã có qua role DBA).
+
+2. **Tạo bảng ghi lịch sử phiên**
+
+   ```sql
+   SQL> CONNECT sched_lab/oracle_4U@localhost:1521/orclpdb1
+   SQL> CREATE TABLE session_history (
+          snap_time    TIMESTAMP WITH LOCAL TIME ZONE,
+          num_sessions NUMBER,
+          source       VARCHAR2(20));
+   ```
+
+   Kiểm tra: `DESC session_history` hiện 3 cột.
+
+</Steps>
+
+### Phần B – Job tự chứa: PL/SQL block và stored procedure
+
+<Steps>
+
+1. **Job chạy một lần, kiểu PLSQL_BLOCK**
+
+   Job không có `repeat_interval` và `start_date` thì chạy ngay khi được enable, sau đó tự xóa (vì `auto_drop` mặc định là TRUE). Ta tắt `auto_drop` để còn xem lại.
+
+   ```sql
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_JOB(
+            job_name   => 'ONE_SHOT_JOB',
+            job_type   => 'PLSQL_BLOCK',
+            job_action => 'BEGIN
+                             INSERT INTO session_history
+                             SELECT SYSTIMESTAMP, COUNT(*), ''ONE_SHOT'' FROM v$session;
+                             COMMIT;
+                           END;',
+            enabled    => FALSE,
+            auto_drop  => FALSE,
+            comments   => 'Chay mot lan');
+          DBMS_SCHEDULER.ENABLE('ONE_SHOT_JOB');
+        END;
+        /
+   ```
+
+   Kết quả mong đợi: `PL/SQL procedure successfully completed.`
+
+   Kiểm tra (sau vài giây):
+
+   ```sql
+   SQL> SELECT job_name, state, run_count FROM user_scheduler_jobs;
+   JOB_NAME       STATE      RUN_COUNT
+   -------------- ---------- ---------
+   ONE_SHOT_JOB   SUCCEEDED          1
+   SQL> SELECT * FROM session_history;     -- 1 dòng, source = ONE_SHOT
+   ```
+
+2. **Job gọi stored procedure, lặp mỗi phút**
+
+   ```sql
+   SQL> CREATE OR REPLACE PROCEDURE log_sessions(p_source IN VARCHAR2 DEFAULT 'PROC') AS
+        BEGIN
+          INSERT INTO session_history
+          SELECT SYSTIMESTAMP, COUNT(*), p_source FROM v$session;
+          COMMIT;
+        END;
+        /
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_JOB(
+            job_name        => 'PROC_JOB',
+            job_type        => 'STORED_PROCEDURE',
+            job_action      => 'SCHED_LAB.LOG_SESSIONS',
+            start_date      => SYSTIMESTAMP,
+            repeat_interval => 'FREQ=MINUTELY;INTERVAL=1',
+            enabled         => TRUE,
+            comments        => 'Goi procedure moi phut');
+        END;
+        /
+   ```
+
+   Kiểm tra: sau 2–3 phút `SELECT source, COUNT(*) FROM session_history GROUP BY source;` có các dòng `PROC` tăng dần. `USER_SCHEDULER_JOBS.NEXT_RUN_DATE` cách lần chạy trước 1 phút.
+
+   <Aside type="tip">
+   Muốn truyền giá trị cho tham số `p_source`, tạo job với `number_of_arguments => 1`, `enabled => FALSE`, gọi `DBMS_SCHEDULER.SET_JOB_ARGUMENT_VALUE` rồi mới `ENABLE`.
+   </Aside>
+
+3. **Tắt PROC_JOB để không làm nhiễu các bước sau**
+
+   ```sql
+   SQL> EXEC DBMS_SCHEDULER.DISABLE('PROC_JOB')
+   SQL> SELECT job_name, enabled, state FROM user_scheduler_jobs WHERE job_name = 'PROC_JOB';
+   ```
+
+   Kết quả mong đợi: `ENABLED = FALSE`, `STATE = DISABLED`.
+
+</Steps>
+
+### Phần C – Program + schedule + job
+
+<Steps>
+
+1. **Tạo program LOG_SESS_COUNT_PRGM**
+
+   ```sql
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_PROGRAM(
+            program_name   => 'LOG_SESS_COUNT_PRGM',
+            program_type   => 'PLSQL_BLOCK',
+            program_action => 'DECLARE
+                                 n NUMBER;
+                               BEGIN
+                                 SELECT COUNT(*) INTO n FROM v$session;
+                                 INSERT INTO session_history VALUES (SYSTIMESTAMP, n, ''PRGM'');
+                                 COMMIT;
+                               END;',
+            enabled        => TRUE,
+            comments       => 'Dem so phien');
+        END;
+        /
+   ```
+
+   Kiểm tra: `SELECT program_name, program_type, enabled FROM user_scheduler_programs;`
+
+2. **Tạo schedule SESS_UPDATE_SCHED, lặp mỗi 10 giây**
+
+   ```sql
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_SCHEDULE(
+            schedule_name   => 'SESS_UPDATE_SCHED',
+            start_date      => SYSTIMESTAMP,
+            repeat_interval => 'FREQ=SECONDLY;INTERVAL=10',
+            comments        => 'Moi 10 giay');
+        END;
+        /
+   ```
+
+   Kiểm tra: `SELECT schedule_name, repeat_interval FROM user_scheduler_schedules;`
+
+   Activity Guide dùng 3 giây; 10 giây đủ để thấy kết quả mà không làm đầy bảng log quá nhanh. Có thể thử cú pháp calendar bằng `DBMS_SCHEDULER.EVALUATE_CALENDAR_STRING` trước khi dùng.
+
+3. **Tạo job LOG_SESSIONS_JOB dùng program và schedule, logging FULL**
+
+   ```sql
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_JOB(
+            job_name      => 'LOG_SESSIONS_JOB',
+            program_name  => 'LOG_SESS_COUNT_PRGM',
+            schedule_name => 'SESS_UPDATE_SCHED',
+            enabled       => FALSE);
+          DBMS_SCHEDULER.SET_ATTRIBUTE('LOG_SESSIONS_JOB', 'logging_level',
+                                       DBMS_SCHEDULER.LOGGING_FULL);
+          DBMS_SCHEDULER.ENABLE('LOG_SESSIONS_JOB');
+        END;
+        /
+   ```
+
+   Kiểm tra (sau ~1 phút):
+
+   ```sql
+   SQL> SELECT TO_CHAR(snap_time,'HH24:MI:SS') t, num_sessions
+          FROM session_history WHERE source = 'PRGM' ORDER BY snap_time;
+   T        NUM_SESSIONS
+   -------- ------------
+   10:15:01           52
+   10:15:11           52
+   10:15:21           53
+   ```
+
+   Các mốc thời gian cách nhau khoảng 10 giây.
+
+4. **Đổi schedule sang mỗi phút, không đụng vào job**
+
+   ```sql
+   SQL> EXEC DBMS_SCHEDULER.SET_ATTRIBUTE('SESS_UPDATE_SCHED', 'repeat_interval', 'FREQ=MINUTELY;INTERVAL=1')
+   ```
+
+   Kiểm tra: sau 3 phút chạy lại truy vấn ở bước 3, các dòng mới cách nhau 1 phút. Mọi job dùng `SESS_UPDATE_SCHED` đều nhận lịch mới, đây là lợi ích chính của schedule dùng chung.
+
+</Steps>
+
+### Phần D – Lightweight job
+
+Lightweight job không tạo đối tượng job đầy đủ trong dictionary mà kế thừa gần hết thuộc tính từ program dùng làm template, nên tạo/xóa rất nhanh khi cần hàng trăm, hàng nghìn job ngắn. Template phải là program kiểu `PLSQL_BLOCK` hoặc `STORED_PROCEDURE`.
+
+<Steps>
+
+1. **Tạo bảng TEST_LOG và program PROG_1 (tương đương cr_test_log.sql + prog_1.sql)**
+
+   ```sql
+   SQL> CREATE TABLE test_log (
+          job_type VARCHAR2(10),
+          timemark VARCHAR2(10),
+          act_time TIMESTAMP WITH TIME ZONE);
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_PROGRAM(
+            program_name   => 'PROG_1',
+            program_type   => 'PLSQL_BLOCK',
+            program_action => 'BEGIN INSERT INTO test_log VALUES (''LWT'',''DONE'',SYSTIMESTAMP); COMMIT; END;',
+            enabled        => TRUE,
+            comments       => 'Template cho lightweight job');
+        END;
+        /
+   ```
+
+2. **Tạo lightweight job từ template (tương đương my_lwt_job.sql)**
+
+   ```sql
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_JOB(
+            job_name        => 'MY_LWT_JOB',
+            program_name    => 'PROG_1',
+            job_style       => 'LIGHTWEIGHT',
+            start_date      => SYSTIMESTAMP,
+            repeat_interval => 'FREQ=DAILY;INTERVAL=2',
+            enabled         => TRUE,
+            comments        => 'Lightweight job');
+        END;
+        /
+   ```
+
+   Kiểm tra:
+
+   ```sql
+   SQL> SELECT job_name, job_style, program_name, state FROM user_scheduler_jobs
+         WHERE job_name = 'MY_LWT_JOB';
+   JOB_NAME     JOB_STYLE    PROGRAM_NAME  STATE
+   ------------ ------------ ------------- ---------
+   MY_LWT_JOB   LIGHTWEIGHT  PROG_1        SCHEDULED
+   SQL> SELECT * FROM test_log;     -- 1 dòng LWT / DONE (lần chạy đầu)
+   ```
+
+   <Aside>
+   Khác biệt 12c → 19c: từ 12.2 có thêm `job_style => 'IN_MEMORY_RUNTIME'` và `'IN_MEMORY_FULL'` (in-memory job, gần như không ghi xuống đĩa). Để tạo hàng loạt lightweight job trong một lần gọi, dùng kiểu `SYS.JOB_DEFINITION_ARRAY` với `DBMS_SCHEDULER.CREATE_JOBS`.
+   </Aside>
+
+</Steps>
+
+### Phần E – Job class, window và Resource Manager
+
+Job class gom các job có chung đặc tính (consumer group, mức logging, thời gian giữ log). Window là khoảng thời gian có lịch, khi mở sẽ kích hoạt một resource plan. Tất cả thuộc schema `SYS` và cần quyền `MANAGE SCHEDULER`. Chi tiết về plan và consumer group xem Lab 20 và bài học [/lessons/ocp/09-resource-manager-scheduler/](/lessons/ocp/09-resource-manager-scheduler/).
+
+<Steps>
+
+1. **Xem window và job class có sẵn (thay cho phần EM của Practice 21-3)**
+
+   ```sql
+   SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+   SQL> SELECT window_name, resource_plan, repeat_interval, duration, enabled
+          FROM dba_scheduler_windows;
+   SQL> SELECT job_class_name, resource_consumer_group FROM dba_scheduler_job_classes;
+   ```
+
+   Kết quả mong đợi: các window bảo trì `MONDAY_WINDOW` … `SUNDAY_WINDOW` gắn với `DEFAULT_MAINTENANCE_PLAN` (ngày thường mở lúc 22:00 trong 4 giờ); `DEFAULT_JOB_CLASS` không gắn consumer group; các class `ORA$AT_...` dùng cho autotask.
+
+2. **Tạo consumer group và job class**
+
+   ```sql
+   SQL> BEGIN
+          DBMS_RESOURCE_MANAGER.CREATE_PENDING_AREA;
+          DBMS_RESOURCE_MANAGER.CREATE_CONSUMER_GROUP(
+            consumer_group => 'LAB_BATCH_CG', comment => 'Lab 21 batch');
+          DBMS_RESOURCE_MANAGER.SUBMIT_PENDING_AREA;
+          DBMS_RESOURCE_MANAGER_PRIVS.GRANT_SWITCH_CONSUMER_GROUP('SCHED_LAB', 'LAB_BATCH_CG', FALSE);
+          DBMS_SCHEDULER.CREATE_JOB_CLASS(
+            job_class_name          => 'LAB_BATCH_CLASS',
+            resource_consumer_group => 'LAB_BATCH_CG',
+            logging_level           => DBMS_SCHEDULER.LOGGING_FULL,
+            log_history             => 7,
+            comments                => 'Lab 21 job class');
+        END;
+        /
+   SQL> GRANT EXECUTE ON sys.lab_batch_class TO sched_lab;
+   ```
+
+   Kiểm tra: `SELECT job_class_name, resource_consumer_group, logging_level, log_history FROM dba_scheduler_job_classes WHERE job_class_name = 'LAB_BATCH_CLASS';`
+
+3. **Gán job class cho PROC_JOB**
+
+   ```sql
+   SQL> EXEC DBMS_SCHEDULER.SET_ATTRIBUTE('SCHED_LAB.PROC_JOB', 'job_class', 'SYS.LAB_BATCH_CLASS')
+   SQL> SELECT job_name, job_class FROM dba_scheduler_jobs WHERE owner = 'SCHED_LAB';
+   ```
+
+   Kết quả mong đợi: `PROC_JOB` có `JOB_CLASS = LAB_BATCH_CLASS`; các job khác vẫn là `DEFAULT_JOB_CLASS`. Khi chạy, session của job được đưa vào consumer group `LAB_BATCH_CG`.
+
+4. **Tạo window gắn resource plan và mở thử**
+
+   ```sql
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_WINDOW(
+            window_name     => 'LAB_NIGHT_WINDOW',
+            resource_plan   => 'DEFAULT_PLAN',
+            start_date      => SYSTIMESTAMP,
+            repeat_interval => 'FREQ=DAILY;BYHOUR=1;BYMINUTE=0;BYSECOND=0',
+            duration        => INTERVAL '2' HOUR,
+            window_priority => 'LOW',
+            comments        => 'Lab 21 window');
+        END;
+        /
+   SQL> EXEC DBMS_SCHEDULER.OPEN_WINDOW('SYS.LAB_NIGHT_WINDOW', INTERVAL '5' MINUTE, force => TRUE)
+   SQL> SELECT window_name, active FROM dba_scheduler_windows WHERE window_name = 'LAB_NIGHT_WINDOW';
+   SQL> SHOW PARAMETER resource_manager_plan
+   ```
+
+   Kết quả mong đợi: `ACTIVE = TRUE`, `resource_manager_plan` hiện `SCHEDULER[0x...]:DEFAULT_PLAN` (tiền tố SCHEDULER cho biết plan do window bật).
+
+   <Aside type="caution">
+   Mở window sẽ đổi resource plan đang chạy của PDB và có thể đóng window bảo trì đang mở (`force => TRUE`). Chỉ làm trên môi trường lab. Đóng ngay sau khi kiểm tra: `EXEC DBMS_SCHEDULER.CLOSE_WINDOW('SYS.LAB_NIGHT_WINDOW')`.
+   </Aside>
+
+   Một job có thể dùng window làm schedule (`schedule_name => 'SYS.LAB_NIGHT_WINDOW'`) và đặt thuộc tính `stop_on_window_close` = TRUE để bị dừng khi window đóng.
+
+</Steps>
+
+### Phần F – Chạy, dừng và job lỗi
+
+<Steps>
+
+1. **Chạy job thủ công**
+
+   ```sql
+   SQL> CONNECT sched_lab/oracle_4U@localhost:1521/orclpdb1
+   SQL> EXEC DBMS_SCHEDULER.RUN_JOB('PROC_JOB', use_current_session => TRUE)
+   SQL> EXEC DBMS_SCHEDULER.RUN_JOB('PROC_JOB', use_current_session => FALSE)
+   ```
+
+   `TRUE`: chạy ngay trong session hiện tại, lỗi hiện ra trực tiếp (tiện debug). `FALSE`: giao cho job slave chạy nền như lịch thường. `RUN_JOB` chạy được cả job đang disabled.
+
+   Kiểm tra: `SELECT COUNT(*) FROM session_history WHERE source = 'PROC';` tăng thêm 2.
+
+2. **Tạo job chạy lâu rồi dừng nó**
+
+   ```sql
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_JOB(
+            job_name   => 'LONG_JOB',
+            job_type   => 'PLSQL_BLOCK',
+            job_action => 'BEGIN DBMS_SESSION.SLEEP(300); END;',
+            enabled    => TRUE,
+            auto_drop  => FALSE);
+        END;
+        /
+   SQL> SELECT job_name, session_id, elapsed_time FROM user_scheduler_running_jobs;
+   SQL> EXEC DBMS_SCHEDULER.STOP_JOB('LONG_JOB')
+   ```
+
+   Kết quả mong đợi: `LONG_JOB` có mặt trong `USER_SCHEDULER_RUNNING_JOBS`; sau `STOP_JOB` nó biến mất và lịch sử ghi trạng thái `STOPPED`. `DBMS_SESSION.SLEEP` có từ 18c; trên 12c dùng `DBMS_LOCK.SLEEP`. `STOP_JOB(..., force => TRUE)` cần quyền `MANAGE SCHEDULER`, chỉ dùng khi dừng thường không được.
+
+3. **Tạo job lỗi để thấy cách Scheduler ghi lỗi**
+
+   ```sql
+   SQL> BEGIN
+          DBMS_SCHEDULER.CREATE_JOB(
+            job_name   => 'FAIL_JOB',
+            job_type   => 'PLSQL_BLOCK',
+            job_action => 'DECLARE x NUMBER; BEGIN x := 1/0; END;',
+            enabled    => TRUE,
+            auto_drop  => FALSE);
+        END;
+        /
+   ```
+
+   Kết quả mong đợi: `USER_SCHEDULER_JOBS.STATE = FAILED`, `FAILURE_COUNT = 1`.
+
+</Steps>
+
+## Kiểm tra kết quả
+
+```sql
+SQL> COL job_name FORMAT a18
+SQL> SELECT job_name, job_style, job_class, enabled, state, run_count, failure_count,
+            TO_CHAR(next_run_date,'HH24:MI:SS') next_run
+       FROM user_scheduler_jobs ORDER BY job_name;
+
+SQL> SELECT job_name, status, error#, TO_CHAR(actual_start_date,'HH24:MI:SS') started,
+            run_duration, SUBSTR(additional_info,1,60) info
+       FROM user_scheduler_job_run_details
+      WHERE log_date > SYSTIMESTAMP - INTERVAL '1' HOUR
+      ORDER BY log_date DESC;
+
+SQL> SELECT TO_CHAR(log_date,'HH24:MI:SS') t, job_name, operation, status
+       FROM user_scheduler_job_log ORDER BY log_date DESC FETCH FIRST 15 ROWS ONLY;
+```
+
+Cần thấy:
+
+- `USER_SCHEDULER_JOBS`: trạng thái hiện tại của từng job (`SCHEDULED`, `DISABLED`, `SUCCEEDED`, `FAILED`, `RUNNING`…).
+- `USER_SCHEDULER_JOB_RUN_DETAILS`: mỗi lần chạy một dòng; `FAIL_JOB` có `STATUS = FAILED`, `ERROR# = 1476` và `ADDITIONAL_INFO` chứa ORA-01476; `LONG_JOB` có `STATUS = STOPPED`.
+- `USER_SCHEDULER_JOB_LOG`: mọi thao tác (`RUN`, `ENABLE`, `UPDATE`, `STOP`…). Với logging `FULL` (LOG_SESSIONS_JOB, job trong LAB_BATCH_CLASS) có thêm cả thao tác thay đổi thuộc tính, không chỉ lần chạy.
+
+Thông báo qua email: `DBMS_SCHEDULER.ADD_JOB_EMAIL_NOTIFICATION` gửi mail khi job đổi trạng thái (ví dụ `JOB_FAILED`, `JOB_BROKEN`), cần đặt trước thuộc tính `email_server` bằng `DBMS_SCHEDULER.SET_SCHEDULER_ATTRIBUTE`. Lab này không cấu hình SMTP nên chỉ nêu tên API. Ngoài email, job còn có thể phát sự kiện ra hàng đợi qua thuộc tính `raise_events`.
+
+## Dọn dẹp
+
+```sql
+SQL> CONNECT sched_lab/oracle_4U@localhost:1521/orclpdb1
+SQL> BEGIN
+       FOR j IN (SELECT job_name FROM user_scheduler_jobs) LOOP
+         DBMS_SCHEDULER.DROP_JOB(j.job_name, force => TRUE);
+       END LOOP;
+       DBMS_SCHEDULER.DROP_PROGRAM('LOG_SESS_COUNT_PRGM');
+       DBMS_SCHEDULER.DROP_PROGRAM('PROG_1');
+       DBMS_SCHEDULER.DROP_SCHEDULE('SESS_UPDATE_SCHED');
+     END;
+     /
+SQL> CONNECT dba1/oracle_4U@localhost:1521/orclpdb1
+SQL> BEGIN
+       DBMS_SCHEDULER.CLOSE_WINDOW('SYS.LAB_NIGHT_WINDOW');
+     EXCEPTION WHEN OTHERS THEN NULL;   -- bỏ qua nếu window đã đóng
+     END;
+     /
+SQL> BEGIN
+       DBMS_SCHEDULER.DROP_WINDOW('SYS.LAB_NIGHT_WINDOW');
+       DBMS_SCHEDULER.DROP_JOB_CLASS('SYS.LAB_BATCH_CLASS');
+       DBMS_RESOURCE_MANAGER.CREATE_PENDING_AREA;
+       DBMS_RESOURCE_MANAGER.DELETE_CONSUMER_GROUP('LAB_BATCH_CG');
+       DBMS_RESOURCE_MANAGER.SUBMIT_PENDING_AREA;
+     END;
+     /
+SQL> DROP USER sched_lab CASCADE;
+SQL> SELECT COUNT(*) FROM dba_scheduler_jobs WHERE owner = 'SCHED_LAB';   -- 0
+```
+
+<Aside type="caution">
+`DROP_JOB(..., force => TRUE)` dừng cả lần chạy đang dở. Chỉ xóa đúng đối tượng có tên `LAB_...` / của `SCHED_LAB`; không xóa nhầm các window `*_WINDOW` hay job class `ORA$AT_...` có sẵn của Oracle. Nếu drop job class báo lỗi vì còn job dùng nó, hãy xóa job trước (đã làm ở khối đầu).
+</Aside>
+
+## Câu hỏi suy ngẫm
+
+1. Khi nào nên tách program và schedule ra thành đối tượng riêng thay vì viết job inline?
+2. Vì sao lightweight job bắt buộc phải có program làm template? Bạn mất những gì khi dùng lightweight job thay cho job thường?
+3. Job class `LAB_BATCH_CLASS` gắn consumer group `LAB_BATCH_CG`, nhưng nếu plan đang chạy không có directive cho group này thì job được cấp tài nguyên theo nhóm nào?
+4. Hai window cùng đến giờ mở và chồng lên nhau: Scheduler dựa vào thuộc tính nào để chọn window được mở?
+5. `RUN_JOB` với `use_current_session => TRUE` có làm tăng `RUN_COUNT` và ghi vào `USER_SCHEDULER_JOB_RUN_DETAILS` giống lần chạy theo lịch không? Hãy thử và kiểm chứng.
