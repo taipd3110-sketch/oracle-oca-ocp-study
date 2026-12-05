@@ -33,7 +33,7 @@ export default function AuthGate({ children }: { children: (s: Session | null) =
     e.preventDefault(); setBusy(true); setMsg('');
     const { error } = await supabase!.auth.signInWithOtp({
       email: email.trim().toLowerCase(),
-      options: { shouldCreateUser: true, emailRedirectTo: location.href },
+      options: { shouldCreateUser: import.meta.env.PUBLIC_ALLOW_SIGNUP === 'true', emailRedirectTo: location.href },
     });
     setBusy(false);
     if (error) setMsg(`Lỗi: ${error.message}`);
