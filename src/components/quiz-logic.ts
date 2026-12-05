@@ -49,8 +49,10 @@ export interface Progress {
   starred: Record<string, true>;
   exams: { exam: string; date: string; pct: number; correct: number; total: number }[];
   days: Record<string, true>;         // roadmap days completed
+  /** ms timestamp of the last change per key ("days:5", "starred:<id>", "wrong:<id>"); a key absent from its map is a tombstone. Optional for old stored data. */
+  updated?: Record<string, number>;
 }
-export const emptyProgress = (): Progress => ({ wrong: {}, right: {}, starred: {}, exams: [], days: {} });
+export const emptyProgress = (): Progress => ({ wrong: {}, right: {}, starred: {}, exams: [], days: {}, updated: {} });
 
 export function loadProgress(): Progress {
   if (typeof localStorage === 'undefined') return emptyProgress();
@@ -60,9 +62,17 @@ export function loadProgress(): Progress {
 export function saveProgress(p: Progress) {
   if (typeof localStorage !== 'undefined') localStorage.setItem(KEY, JSON.stringify(p));
 }
-export function recordAnswer(p: Progress, id: string, ok: boolean): Progress {
-  const n = { ...p, wrong: { ...p.wrong }, right: { ...p.right } };
-  if (ok) { n.right[id] = (n.right[id] ?? 0) + 1; if (n.wrong[id]) delete n.wrong[id]; }
+/** A right answer clears the question from `wrong` (tombstone); a wrong answer increments it. Both stamp `wrong:<id>`. */
+export function recordAnswer(p: Progress, id: string, ok: boolean, now = Date.now()): Progress {
+  const n = { ...p, wrong: { ...p.wrong }, right: { ...p.right }, updated: { ...p.updated, [`wrong:${id}`]: now } };
+  if (ok) { n.right[id] = (n.right[id] ?? 0) + 1; delete n.wrong[id]; }
   else n.wrong[id] = (n.wrong[id] ?? 0) + 1;
   return n;
 }
+function toggleKey(p: Progress, field: 'starred' | 'days', key: string, now: number): Progress {
+  const m: Record<string, true> = { ...p[field] };
+  if (m[key]) delete m[key]; else m[key] = true;
+  return { ...p, [field]: m, updated: { ...p.updated, [`${field}:${key}`]: now } };
+}
+export const toggleStarred = (p: Progress, id: string, now = Date.now()) => toggleKey(p, 'starred', id, now);
+export const toggleDay = (p: Progress, day: number | string, now = Date.now()) => toggleKey(p, 'days', String(day), now);

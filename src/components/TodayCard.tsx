@@ -2,11 +2,15 @@ import { useEffect, useState } from 'react';
 import { url } from '../lib/base';
 import { loadProgress } from './quiz-logic';
 import { ROADMAP } from '../data/roadmap';
+import { syncProgress } from './sync';
 
 /** Home-page card: next roadmap day not yet completed, and overall progress. */
 export default function TodayCard() {
   const [done, setDone] = useState<Record<string, true>>({});
-  useEffect(() => setDone(loadProgress().days), []);
+  useEffect(() => {
+    setDone(loadProgress().days);
+    syncProgress().then(r => setDone(r.progress.days));
+  }, []);
   const next = ROADMAP.find(d => !done[String(d.day)]) ?? ROADMAP[ROADMAP.length - 1];
   const count = ROADMAP.filter(d => done[String(d.day)]).length;
   const pct = Math.round((count / ROADMAP.length) * 100);

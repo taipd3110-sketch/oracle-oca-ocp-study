@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   type Question, isCorrect, buildExam, score, shuffle,
-  loadProgress, saveProgress, recordAnswer, type Progress, emptyProgress,
+  loadProgress, saveProgress, recordAnswer, toggleStarred, type Progress, emptyProgress,
 } from './quiz-logic';
 import { EXAMS, TOPIC_LABELS, type ExamCode } from '../data/exams';
 import ExamSim from './ExamSim';
@@ -128,9 +128,7 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
   }
 
   function toggleStar(q: Question) {
-    const starred = { ...progress.starred };
-    if (starred[q.id]) delete starred[q.id]; else starred[q.id] = true;
-    persist({ ...progress, starred });
+    persist(toggleStarred(progress, q.id));
   }
 
   if (simQs) {

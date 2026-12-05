@@ -1,18 +1,18 @@
 import { useEffect, useState } from 'react';
 import { ROADMAP } from '../data/roadmap';
 import { url } from '../lib/base';
-import { loadProgress, saveProgress } from './quiz-logic';
-import { pushProgress } from './sync';
+import { loadProgress, saveProgress, toggleDay } from './quiz-logic';
+import { pushProgress, syncProgress } from './sync';
 
 export default function RoadmapTracker() {
   const [days, setDays] = useState<Record<string, true>>({});
-  useEffect(() => setDays(loadProgress().days), []);
+  useEffect(() => {
+    setDays(loadProgress().days);
+    syncProgress().then(r => setDays(r.progress.days));
+  }, []);
   function toggle(d: number) {
-    const p = loadProgress();
-    const next = { ...p.days };
-    if (next[d]) delete next[d]; else next[d] = true;
-    const np = { ...p, days: next };
-    saveProgress(np); pushProgress(np, 1000); setDays(next);
+    const np = toggleDay(loadProgress(), d);
+    saveProgress(np); pushProgress(np, 1000); setDays(np.days);
   }
   const done = Object.keys(days).length;
   return (
