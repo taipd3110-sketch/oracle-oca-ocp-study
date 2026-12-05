@@ -97,20 +97,31 @@ def unique_ids(merged):
 OVERRIDE_KEYS = ('answer', 'note', 'noteBy', 'reviewed', 'topic')
 
 
+NOTES_DIR = os.environ.get('NOTES_DIR', '/mnt/project-files/Project/question-banks/notes')
+
+
+def override_files(exam):
+    """overrides/<exam>.json (in git) then $NOTES_DIR/<exam>.*.json (AI notes, kept out of git)."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'overrides', exam + '.json')
+    files = [here] if os.path.exists(here) else []
+    if os.path.isdir(NOTES_DIR):
+        files += sorted(os.path.join(NOTES_DIR, f) for f in os.listdir(NOTES_DIR)
+                        if f.startswith(exam + '.') and f.endswith('.json'))
+    return files
+
+
 def apply_overrides(merged, exam):
-    """Apply scripts/parse-dumps/overrides/<exam>.json (see overrides/README.md) if it exists."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'overrides', exam + '.json')
-    if not os.path.exists(path):
-        return
+    """Apply override/notes files (see overrides/README.md); later files win per field."""
     by_id = {q['id']: q for q in merged}
-    for qid, ov in json.load(open(path, encoding='utf-8')).items():
-        q = by_id.get(qid)
-        if q is None:
-            print('WARN override: unknown id', qid); continue
-        for k in OVERRIDE_KEYS:
-            if k in ov:
-                q[k] = ov[k]
-    print('overrides applied from', path)
+    for path in override_files(exam):
+        for qid, ov in json.load(open(path, encoding='utf-8')).items():
+            q = by_id.get(qid)
+            if q is None:
+                print('WARN override: unknown id', qid, 'in', path); continue
+            for k in OVERRIDE_KEYS:
+                if k in ov:
+                    q[k] = ov[k]
+        print('overrides applied from', path)
 
 
 def main(out, *inputs):
