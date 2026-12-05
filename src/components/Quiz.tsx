@@ -1,0 +1,265 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  type Question, isCorrect, buildExam, score, shuffle,
+  loadProgress, saveProgress, recordAnswer, type Progress, emptyProgress,
+} from './quiz-logic';
+import { EXAMS, TOPIC_LABELS, type ExamCode } from '../data/exams';
+import ExamSim from './ExamSim';
+import { syncProgress, pushProgress } from './sync';
+import { loadBank } from './banks';
+
+type Mode = 'practice' | 'exam' | 'wrong' | 'starred';
+
+interface Props { initialExam?: ExamCode; initialTopic?: string }
+
+const FLAG_LABEL: Record<string, string> = {
+  'answer-conflict': 'Các nguồn dump cho đáp án khác nhau',
+  'answer-count-mismatch': 'Số đáp án không khớp đề ("chọn N")',
+  'no-answer': 'Nguồn không có đáp án',
+  'possible-missing-exhibit': 'Có thể thiếu hình/bảng minh họa của đề gốc',
+  'answer-not-in-options': 'Đáp án không khớp với lựa chọn',
+  'few-options': 'Thiếu lựa chọn',
+};
+const DOUBT = new Set(['answer-conflict', 'answer-count-mismatch', 'no-answer', 'answer-not-in-options']);
+
+function fmt(sec: number) {
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Props) {
+  const [banks, setBanks] = useState<Record<string, Question[]>>({});
+  const [loadError, setLoadError] = useState('');
+  const [syncState, setSyncState] = useState<string>('Đang đồng bộ…');
+  const [simQs, setSimQs] = useState<Question[] | null>(null);
+  const [exam, setExam] = useState<ExamCode>(initialExam);
+  const [mode, setMode] = useState<Mode>('practice');
+  const [topic, setTopic] = useState(initialTopic);
+  const [hideDoubt, setHideDoubt] = useState(false);
+  const [progress, setProgress] = useState<Progress>(emptyProgress());
+  const [list, setList] = useState<Question[]>([]);
+  const [idx, setIdx] = useState(0);
+  const [answers, setAnswers] = useState<Record<string, string[]>>({});
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const [deadline, setDeadline] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const [submitted, setSubmitted] = useState(false);
+  const [started, setStarted] = useState(false);
+
+  useEffect(() => {
+    setProgress(loadProgress());
+    syncProgress().then(r => {
+      setProgress(r.progress);
+      setSyncState(r.synced ? 'Tiến độ đã đồng bộ lên tài khoản' : 'Tiến độ đang lưu trên máy này');
+    });
+    const p = new URLSearchParams(location.search);
+    const e = p.get('exam'); if (e && e in EXAMS) setExam(e as ExamCode);
+    const t = p.get('topic'); if (t) setTopic(t);
+    const m = p.get('mode'); if (m && ['practice', 'exam', 'wrong', 'starred'].includes(m)) setMode(m as Mode);
+  }, []);
+  useEffect(() => {
+    if (!deadline || submitted) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [deadline, submitted]);
+
+  useEffect(() => {
+    if (banks[exam]) return;
+    loadBank(exam)
+      .then((qs: Question[]) => { setBanks(b => ({ ...b, [exam]: qs })); setLoadError(''); })
+      .catch(e => setLoadError(String(e.message ?? e)));
+  }, [exam]);
+
+  function persist(p: Progress) { setProgress(p); saveProgress(p); pushProgress(p, 1500); }
+
+  const bank = banks[exam] ?? [];
+  const topics = useMemo(() => {
+    const c: Record<string, number> = {};
+    bank.forEach(q => { c[q.topic] = (c[q.topic] ?? 0) + 1; });
+    return Object.entries(c).sort((a, b) => b[1] - a[1]);
+  }, [bank]);
+
+  const remaining = deadline ? Math.max(0, Math.round((deadline - now) / 1000)) : 0;
+  useEffect(() => { if (deadline && remaining === 0 && !submitted && started) submit(); }, [remaining]);
+
+  function start() {
+    let qs = bank;
+    if (hideDoubt) qs = qs.filter(q => !q.flags.some(f => DOUBT.has(f)));
+    if (mode === 'practice' && topic) qs = qs.filter(q => q.topic === topic);
+    if (mode === 'wrong') qs = qs.filter(q => progress.wrong[q.id]);
+    if (mode === 'starred') qs = qs.filter(q => progress.starred[q.id]);
+    if (mode === 'exam') {
+      setSimQs(buildExam(qs, EXAMS[exam].questions));
+      return;
+    } else {
+      qs = shuffle(qs); setDeadline(null);
+    }
+    setList(qs); setIdx(0); setAnswers({}); setRevealed({}); setSubmitted(false); setStarted(true);
+  }
+
+  function pick(q: Question, key: string) {
+    if (submitted || revealed[q.id]) return;
+    const cur = answers[q.id] ?? [];
+    const next = q.multi ? (cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key]) : [key];
+    setAnswers({ ...answers, [q.id]: next });
+  }
+
+  function check(q: Question) {
+    setRevealed({ ...revealed, [q.id]: true });
+    const p = recordAnswer(progress, q.id, isCorrect(q, answers[q.id] ?? []));
+    persist(p);
+  }
+
+  function finishSim(ans: Record<string, string[]>) {
+    if (!simQs) return;
+    let p = progress;
+    for (const q of simQs) p = recordAnswer(p, q.id, isCorrect(q, ans[q.id] ?? []));
+    const s = score(simQs, ans);
+    persist({ ...p, exams: [...p.exams, { exam, date: new Date().toISOString(), pct: s.pct, correct: s.correct, total: s.total }] });
+  }
+
+  function submit() {
+    setSubmitted(true);
+    let p = progress;
+    for (const q of list) p = recordAnswer(p, q.id, isCorrect(q, answers[q.id] ?? []));
+    const s = score(list, answers);
+    p = { ...p, exams: [...p.exams, { exam, date: new Date().toISOString(), pct: s.pct, correct: s.correct, total: s.total }] };
+    persist(p);
+  }
+
+  function toggleStar(q: Question) {
+    const starred = { ...progress.starred };
+    if (starred[q.id]) delete starred[q.id]; else starred[q.id] = true;
+    persist({ ...progress, starred });
+  }
+
+  if (simQs) {
+    return <ExamSim exam={exam} questions={simQs} onFinish={finishSim} onExit={() => { setSimQs(null); setStarted(false); }} />;
+  }
+
+  if (!bank.length) {
+    return <div className="quiz-card">{loadError
+      ? <p>Không tải được ngân hàng câu hỏi ({loadError}). Kiểm tra email đã được cấp quyền và ngân hàng câu hỏi đã được nhập.</p>
+      : <p>Đang tải câu hỏi…</p>}
+      {loadError && <button type="button" onClick={() => setExam(exam === '1z0-082' ? '1z0-083' : '1z0-082')}>Thử mã thi khác</button>}
+    </div>;
+  }
+
+  if (!started) {
+    const wrongCount = bank.filter(q => progress.wrong[q.id]).length;
+    const starCount = bank.filter(q => progress.starred[q.id]).length;
+    return (
+      <div className="quiz-card quiz-setup">
+        <label>Mã thi
+          <select value={exam} onChange={e => setExam(e.target.value as ExamCode)}>
+            {Object.entries(EXAMS).map(([k, v]) => <option key={k} value={k}>[{v.track}] {v.title}{banks[k] ? ` · ${banks[k].length} câu` : ''}</option>)}
+          </select>
+        </label>
+        <div className="mode-row" role="radiogroup" aria-label="Chế độ">
+          {([
+            ['practice', 'Luyện tập', 'Xem đáp án và giải thích ngay sau mỗi câu'],
+            ['exam', 'Thi mô phỏng', `Như phòng thi thật: ${EXAMS[exam].questions} câu · ${EXAMS[exam].minutes} phút · đạt ${EXAMS[exam].passPct}%`],
+            ['wrong', `Câu sai (${wrongCount})`, 'Làm lại các câu bạn từng sai'],
+            ['starred', `Đánh dấu (${starCount})`, 'Các câu bạn đã gắn sao'],
+          ] as [Mode, string, string][]).map(([m, label, hint]) => (
+            <button key={m} type="button" role="radio" aria-checked={mode === m}
+              className={`mode-btn ${mode === m ? 'active' : ''}`} onClick={() => setMode(m)}>
+              <strong>{label}</strong><span>{hint}</span>
+            </button>
+          ))}
+        </div>
+        {mode === 'practice' && (
+          <label>Chủ đề
+            <select value={topic} onChange={e => setTopic(e.target.value)}>
+              <option value="">Tất cả chủ đề</option>
+              {topics.map(([t, n]) => <option key={t} value={t}>{TOPIC_LABELS[t] ?? t} ({n})</option>)}
+            </select>
+          </label>
+        )}
+        <label className="inline"><input type="checkbox" checked={hideDoubt} onChange={e => setHideDoubt(e.target.checked)} /> Bỏ qua câu có đáp án đáng ngờ</label>
+        <button type="button" className="primary" onClick={start}>Bắt đầu</button>
+        <p className="sync">{syncState}</p>
+        {progress.exams.filter(x => x.exam === exam).length > 0 && (
+          <div className="history"><h4>Lịch sử thi thử</h4><ul>
+            {progress.exams.filter(x => x.exam === exam).slice(-5).reverse().map((x, i) =>
+              <li key={i}>{new Date(x.date).toLocaleString('vi-VN')}: <b>{x.pct}%</b> ({x.correct}/{x.total}) {x.pct >= EXAMS[exam].passPct ? '✅' : '❌'}</li>)}
+          </ul></div>
+        )}
+      </div>
+    );
+  }
+
+  if (!list.length) {
+    return <div className="quiz-card"><p>Không có câu nào cho lựa chọn này.</p><button type="button" onClick={() => setStarted(false)}>Quay lại</button></div>;
+  }
+
+  if (submitted && mode === 'exam') {
+    const s = score(list, answers);
+    const pass = s.pct >= EXAMS[exam].passPct;
+    return (
+      <div className="quiz-card">
+        <h3>{pass ? 'Đạt' : 'Chưa đạt'}: {s.pct}% ({s.correct}/{s.total})</h3>
+        <table><thead><tr><th>Chủ đề</th><th>Đúng</th><th>%</th></tr></thead><tbody>
+          {Object.entries(s.byTopic).sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total).map(([t, v]) =>
+            <tr key={t}><td>{TOPIC_LABELS[t] ?? t}</td><td>{v.correct}/{v.total}</td><td>{Math.round(v.correct / v.total * 100)}%</td></tr>)}
+        </tbody></table>
+        <p>Chủ đề xếp từ yếu nhất. Xem lại từng câu bên dưới hoặc vào chế độ “Câu sai”.</p>
+        <button type="button" onClick={() => { setMode('wrong'); setStarted(false); }}>Ôn câu sai</button>{' '}
+        <button type="button" onClick={() => setStarted(false)}>Về màn hình chọn</button>
+        <ol className="review">{list.map((q, i) => {
+          const ok = isCorrect(q, answers[q.id] ?? []);
+          return <li key={q.id}><button type="button" className="link" onClick={() => { setSubmitted(false); setRevealed(Object.fromEntries(list.map(x => [x.id, true]))); setIdx(i); setDeadline(null); }}>
+            {ok ? '✅' : '❌'} {q.stem.slice(0, 90)}…</button></li>;
+        })}</ol>
+      </div>
+    );
+  }
+
+  const q = list[idx];
+  const picked = answers[q.id] ?? [];
+  const show = revealed[q.id] || submitted;
+  const doubt = q.flags.filter(f => DOUBT.has(f) || f === 'possible-missing-exhibit');
+  return (
+    <div className="quiz-card">
+      <div className="quiz-top">
+        <span>Câu {idx + 1}/{list.length} · {TOPIC_LABELS[q.topic] ?? q.topic}</span>
+        {deadline && !submitted && <span className={`timer ${remaining < 300 ? 'low' : ''}`} aria-live="polite">⏱ {fmt(remaining)}</span>}
+        <button type="button" className="star" aria-pressed={!!progress.starred[q.id]} onClick={() => toggleStar(q)} title="Đánh dấu">
+          {progress.starred[q.id] ? '★' : '☆'}</button>
+      </div>
+      <div className="stem">{q.stem}</div>
+      {q.multi && <p className="hint">Chọn {q.answer.length || 'nhiều'} đáp án</p>}
+      <ul className="options">
+        {q.options.map(o => {
+          const sel = picked.includes(o.key);
+          const cls = show ? (q.answer.includes(o.key) ? 'correct' : sel ? 'wrong' : '') : sel ? 'selected' : '';
+          return <li key={o.key}><button type="button" className={`opt ${cls}`} aria-pressed={sel} onClick={() => pick(q, o.key)}>
+            <b>{o.key}.</b> {o.text}</button></li>;
+        })}
+      </ul>
+      {show && (
+        <div className="explain">
+          <p><b>Đáp án:</b> {q.answer.join(', ') || 'không có'} {isCorrect(q, picked) ? '· Bạn trả lời đúng' : '· Bạn trả lời sai'}</p>
+          {doubt.length > 0 && <p className="flag">⚠ {doubt.map(f => FLAG_LABEL[f] ?? f).join('; ')}
+            {q.altAnswers?.length ? ` (nguồn khác: ${q.altAnswers.map(a => a.answer.join(',')).join(' / ')})` : ''}</p>}
+          {q.explanation && <details open><summary>Giải thích / tham khảo</summary><pre className="expl">{q.explanation}</pre></details>}
+          <p className="src">Nguồn: {q.sources.map(s => `${s.source} #${s.num}`).join(', ')}</p>
+        </div>
+      )}
+      <div className="nav">
+        <button type="button" disabled={idx === 0} onClick={() => setIdx(idx - 1)}>← Trước</button>
+        {mode !== 'exam' && !show && <button type="button" className="primary" disabled={!picked.length} onClick={() => check(q)}>Kiểm tra</button>}
+        {idx < list.length - 1
+          ? <button type="button" onClick={() => setIdx(idx + 1)}>Tiếp →</button>
+          : mode === 'exam' && !submitted
+            ? <button type="button" className="primary" onClick={() => confirm('Nộp bài?') && submit()}>Nộp bài</button>
+            : <button type="button" onClick={() => setStarted(false)}>Kết thúc</button>}
+      </div>
+      {mode === 'exam' && !submitted && (
+        <div className="grid" aria-label="Bảng câu hỏi">{list.map((x, i) =>
+          <button type="button" key={x.id} className={`cell ${answers[x.id]?.length ? 'done' : ''} ${i === idx ? 'cur' : ''}`} onClick={() => setIdx(i)}>{i + 1}</button>)}
+        </div>
+      )}
+    </div>
+  );
+}

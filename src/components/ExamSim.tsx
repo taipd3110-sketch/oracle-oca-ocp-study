@@ -1,0 +1,172 @@
+import { useEffect, useMemo, useState } from 'react';
+import { type Question, isCorrect, score } from './quiz-logic';
+import { EXAMS, TOPIC_LABELS } from '../data/exams';
+
+/** Full-screen exam simulation modelled on a test-centre UI:
+ *  timer, question N of M, Mark for Review, review screen, end-exam confirmation,
+ *  no feedback until the end, then a score report by topic. */
+interface Props {
+  exam: keyof typeof EXAMS;
+  questions: Question[];
+  onFinish: (answers: Record<string, string[]>) => void;
+  onExit: () => void;
+}
+
+function fmt(sec: number) {
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export default function ExamSim({ exam, questions, onFinish, onExit }: Props) {
+  const cfg = EXAMS[exam];
+  const [phase, setPhase] = useState<'intro' | 'test' | 'review' | 'confirm' | 'report'>('intro');
+  const [idx, setIdx] = useState(0);
+  const [answers, setAnswers] = useState<Record<string, string[]>>({});
+  const [marked, setMarked] = useState<Record<string, boolean>>({});
+  const [end, setEnd] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'marked' | 'unanswered'>('all');
+  const [detail, setDetail] = useState(false);
+
+  useEffect(() => {
+    if (phase === 'intro' || phase === 'report') return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [phase]);
+  const left = Math.max(0, Math.round((end - now) / 1000));
+  useEffect(() => { if (end && left === 0 && phase !== 'report') finish(); }, [left]);
+
+  function begin() { setEnd(Date.now() + cfg.minutes * 60_000); setNow(Date.now()); setPhase('test'); }
+  function finish() { setPhase('report'); onFinish(answers); }
+
+  const q = questions[idx];
+  const need = (q: Question) => Math.max(1, q.answer.length);
+  function pick(key: string) {
+    const cur = answers[q.id] ?? [];
+    let next: string[];
+    if (need(q) === 1) next = [key];
+    else next = cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key];
+    setAnswers({ ...answers, [q.id]: next });
+  }
+  const answered = (x: Question) => (answers[x.id]?.length ?? 0) > 0;
+  const unanswered = questions.filter(x => !answered(x)).length;
+  const markedCount = questions.filter(x => marked[x.id]).length;
+
+  const report = useMemo(() => phase === 'report' ? score(questions, answers) : null, [phase]);
+
+  if (phase === 'intro') return (
+    <div className="sim sim-intro">
+      <h2>{cfg.title}</h2>
+      <ul>
+        <li>Số câu: <b>{questions.length}</b></li>
+        <li>Thời gian: <b>{cfg.minutes} phút</b>, đồng hồ đếm ngược, hết giờ tự nộp</li>
+        <li>Điểm đạt (tham khảo): <b>{cfg.passPct}%</b></li>
+        <li>Không hiện đáp án trong lúc thi. Dùng “Mark for Review” để đánh dấu và xem lại ở Review Screen.</li>
+        <li>Câu nhiều đáp án phải chọn đúng số lượng đề yêu cầu.</li>
+      </ul>
+      <button type="button" className="primary" onClick={begin}>Bắt đầu thi</button>{' '}
+      <button type="button" onClick={onExit}>Hủy</button>
+    </div>
+  );
+
+  if (phase === 'report' && report) {
+    const pass = report.pct >= cfg.passPct;
+    return (
+      <div className="sim sim-report">
+        <h2>Score Report</h2>
+        <p className={`verdict ${pass ? 'pass' : 'fail'}`}>{pass ? 'PASS' : 'FAIL'}: {report.pct}% ({report.correct}/{report.total}), cần {cfg.passPct}%</p>
+        <h3>Theo chủ đề (yếu nhất trước)</h3>
+        <table><thead><tr><th>Chủ đề</th><th>Đúng</th><th>%</th></tr></thead><tbody>
+          {Object.entries(report.byTopic).sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total).map(([t, v]) =>
+            <tr key={t}><td>{TOPIC_LABELS[t] ?? t}</td><td>{v.correct}/{v.total}</td><td>{Math.round(v.correct / v.total * 100)}%</td></tr>)}
+        </tbody></table>
+        <button type="button" onClick={() => setDetail(!detail)}>{detail ? 'Ẩn' : 'Xem'} chi tiết từng câu</button>{' '}
+        <button type="button" className="primary" onClick={onExit}>Về màn hình chọn</button>
+        {detail && <ol className="review">{questions.map(x => {
+          const ok = isCorrect(x, answers[x.id] ?? []);
+          return <li key={x.id} className={ok ? 'ok' : 'bad'}>
+            <div className="stem">{x.stem}</div>
+            <ul>{x.options.map(o => <li key={o.key} className={x.answer.includes(o.key) ? 'correct' : (answers[x.id] ?? []).includes(o.key) ? 'wrong' : ''}>{o.key}. {o.text}</li>)}</ul>
+            <p>Bạn chọn: {(answers[x.id] ?? []).join(', ') || '(bỏ trống)'} · Đáp án: {x.answer.join(', ')}</p>
+            {x.explanation && <details><summary>Giải thích</summary><pre className="expl">{x.explanation}</pre></details>}
+          </li>;
+        })}</ol>}
+      </div>
+    );
+  }
+
+  const header = (
+    <div className="sim-bar">
+      <span className="sim-title">{cfg.title}</span>
+      <span className={`sim-time ${left < 600 ? 'low' : ''}`} aria-live="off">Time Remaining: {fmt(left)}</span>
+      <span>{phase === 'test' ? `Question ${idx + 1} of ${questions.length}` : 'Review'}</span>
+    </div>
+  );
+
+  if (phase === 'review' || phase === 'confirm') {
+    const rows = questions.map((x, i) => ({ x, i })).filter(({ x }) =>
+      reviewFilter === 'all' || (reviewFilter === 'marked' ? marked[x.id] : !answered(x)));
+    return (
+      <div className="sim">
+        {header}
+        <div className="sim-body">
+          <h3>Review Screen</h3>
+          <p>{questions.length - unanswered} đã trả lời · {unanswered} chưa trả lời · {markedCount} đánh dấu</p>
+          <div className="sim-filters">
+            {(['all', 'marked', 'unanswered'] as const).map(f =>
+              <button type="button" key={f} className={reviewFilter === f ? 'active' : ''} onClick={() => setReviewFilter(f)}>
+                {f === 'all' ? 'Review All' : f === 'marked' ? 'Review Marked' : 'Review Incomplete'}</button>)}
+          </div>
+          <div className="sim-grid">{rows.map(({ x, i }) =>
+            <button type="button" key={x.id} onClick={() => { setIdx(i); setPhase('test'); }}
+              className={`cell ${answered(x) ? 'done' : 'todo'} ${marked[x.id] ? 'marked' : ''}`}>
+              {i + 1}{marked[x.id] ? ' ⚑' : ''}{!answered(x) ? ' ·' : ''}</button>)}
+          </div>
+        </div>
+        <div className="sim-foot">
+          <button type="button" onClick={() => setPhase('test')}>Quay lại câu {idx + 1}</button>
+          <button type="button" className="danger" onClick={() => setPhase('confirm')}>End Exam</button>
+        </div>
+        {phase === 'confirm' && (
+          <div className="sim-modal" role="dialog" aria-modal="true">
+            <div>
+              <p>Kết thúc bài thi? {unanswered > 0 ? `Còn ${unanswered} câu chưa trả lời. ` : ''}Bạn sẽ không quay lại được.</p>
+              <button type="button" className="danger" onClick={finish}>Có, kết thúc</button>{' '}
+              <button type="button" onClick={() => setPhase('review')}>Không</button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const picked = answers[q.id] ?? [];
+  const n = need(q);
+  return (
+    <div className="sim">
+      {header}
+      <div className="sim-body">
+        <label className="mark"><input type="checkbox" checked={!!marked[q.id]} onChange={e => setMarked({ ...marked, [q.id]: e.target.checked })} /> Mark for Review</label>
+        <div className="stem">{q.stem}</div>
+        <ul className="options sim-options">
+          {q.options.map(o => (
+            <li key={o.key}>
+              <label className={picked.includes(o.key) ? 'selected' : ''}>
+                <input type={n > 1 ? 'checkbox' : 'radio'} name={q.id} checked={picked.includes(o.key)} onChange={() => pick(o.key)} />
+                <span><b>{o.key}.</b> {o.text}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+        {n > 1 && picked.length !== n && picked.length > 0 && <p className="hint">Câu này cần chọn đúng {n} đáp án (đang chọn {picked.length}).</p>}
+      </div>
+      <div className="sim-foot">
+        <button type="button" disabled={idx === 0} onClick={() => setIdx(idx - 1)}>« Previous</button>
+        <button type="button" onClick={() => setPhase('review')}>Review Screen</button>
+        {idx < questions.length - 1
+          ? <button type="button" className="primary" onClick={() => setIdx(idx + 1)}>Next »</button>
+          : <button type="button" className="primary" onClick={() => setPhase('review')}>Finish »</button>}
+      </div>
+    </div>
+  );
+}

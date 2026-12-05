@@ -1,0 +1,41 @@
+---
+title: Oracle DBA Study
+description: Lộ trình 30 ngày thi OCA/OCP Oracle 19c, bài học, lab, sổ tay lệnh và luyện đề mô phỏng.
+template: splash
+hero:
+  tagline: Lộ trình 30 ngày để thi đậu OCA (1Z0-082) và OCP (1Z0-083) Oracle 19c, kèm lab thực hành và sổ tay cho DBA đi làm.
+  actions:
+    - text: Bắt đầu lộ trình
+      link: roadmap/
+      icon: right-arrow
+    - text: Luyện đề (cần đăng nhập)
+      link: luyen-thi/
+      variant: minimal
+---
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import TodayCard from '../../components/TodayCard.tsx';
+
+<TodayCard client:only="react" />
+
+## Học theo mục tiêu
+
+<CardGrid>
+  <Card title="Lộ trình 30 ngày" icon="calendar">
+    Mỗi ngày gồm bài giảng, lab và bộ câu hỏi theo chủ đề. Học linh hoạt, đánh dấu ngày đã xong. [Mở lộ trình](/roadmap/)
+  </Card>
+  <Card title="Luyện đề & thi mô phỏng" icon="pencil">
+    Ngân hàng câu hỏi 1Z0-082/083 đã lọc trùng, có cờ cảnh báo đáp án đáng ngờ, chế độ thi giống phòng thi thật. [Vào luyện thi](/luyen-thi/)
+  </Card>
+  <Card title="Lab thực hành" icon="laptop">
+    Lab từng bước dựa trên Oracle 12c Admin Activity Guide, ghi chú khác biệt 19c. [Xem lab](/labs/)
+  </Card>
+  <Card title="Sổ tay lệnh" icon="seti:shell">
+    Query monitor hằng ngày, PDB, RMAN, Data Pump, user và bảo mật, sao chép bằng một nút. [Mở sổ tay](/commands/)
+  </Card>
+  <Card title="Mô hình triển khai" icon="puzzle">
+    Single instance, Multitenant, ASM/Grid, RAC, Data Guard: định nghĩa, sơ đồ, hướng dẫn cài. [Xem mô hình](/architectures/)
+  </Card>
+  <Card title="Tuning" icon="rocket">
+    SQL tuning, tham số bộ nhớ, phần cứng và hệ điều hành. [Xem tuning](/tuning/)
+  </Card>
+</CardGrid>
