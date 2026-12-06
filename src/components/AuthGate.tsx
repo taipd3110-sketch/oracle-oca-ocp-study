@@ -29,6 +29,14 @@ export default function AuthGate({ children }: { children: (s: Session | null) =
     </>
   );
 
+  async function google() {
+    setBusy(true); setMsg('');
+    const { error } = await supabase!.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: location.href },
+    });
+    if (error) { setBusy(false); setMsg(`Lỗi: ${error.message}`); }
+  }
   async function sendCode(e: React.FormEvent) {
     e.preventDefault(); setBusy(true); setMsg('');
     const { error } = await supabase!.auth.signInWithOtp({
@@ -50,6 +58,12 @@ export default function AuthGate({ children }: { children: (s: Session | null) =
     <div className="quiz-card auth">
       <h3>Đăng nhập để luyện đề</h3>
       <p className="src">Phần luyện dump chỉ dành cho email được cấp quyền. Tiến độ sẽ được đồng bộ giữa các thiết bị.</p>
+      <div className="btn-row">
+        <button type="button" className="primary google-btn" onClick={google} disabled={busy} aria-busy={busy}>
+          Đăng nhập với Google
+        </button>
+      </div>
+      <p className="src auth-or">hoặc dùng mã qua email:</p>
       {step === 'email' ? (
         <form onSubmit={sendCode}>
           <label>Email <input type="email" required value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" /></label>
