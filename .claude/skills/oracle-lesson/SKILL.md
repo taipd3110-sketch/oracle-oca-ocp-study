@@ -15,7 +15,7 @@ description: Format and rules for writing a Vietnamese Oracle DBA lesson, archit
 - Không bịa tên view, tham số, cú pháp. Không chắc thì ghi "cần kiểm tra" thay vì đoán.
 - Link tham khảo: docs.oracle.com/en/database/oracle/oracle-database/19/ (Concepts, Admin Guide, Backup and Recovery User's Guide, Performance Tuning Guide, Multitenant Admin Guide, Net Services Admin Guide, Security Guide, Utilities).
 - Dùng component Starlight khi cần: `import { Aside, Tabs, TabItem, Steps } from '@astrojs/starlight/components';` (file phải là .mdx).
-- Không dùng mermaid (không render). Sơ đồ: bảng hoặc khối văn bản ASCII ngắn.
+- Sơ đồ: dùng component `Mermaid` để vẽ mô hình trực quan. Import `import Mermaid from '<đường dẫn tương đối>/src/components/Mermaid.astro';` rồi `<Mermaid caption="..." code={\`flowchart TB ...\`} />`. Xuống dòng trong nhãn dùng `<br/>` (KHÔNG dùng `\n`). File phải là .mdx. Bảng/khối ASCII chỉ dùng khi sơ đồ quá đơn giản.
 
 ## Frontmatter
 ```yaml
