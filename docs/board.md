@@ -123,5 +123,5 @@ Mọi subagent đều **query graphify trước** (`graphify query "<câu hỏi>
 | T-04 | Tester | Soát 20 câu ngẫu nhiên so với nguồn | Xong |
 | P-01 | Tai | Tạo repo trống oracle-oca-ocp-study (public, đã chọn) | Xong (repo tạo + push) |
 | P-02 | Tai | Tạo project Supabase free, gửi URL + anon key | Chờ Tai |
-| P-03 | Điều phối | Push code, bật Pages, cấu hình biến | Đang làm (đã push; chờ Tai bật Pages) |
+| P-03 | Điều phối | Push code, bật Pages, cấu hình biến | Xong (web đã lên Pages) |
 | P-04 | Điều phối | Hướng dẫn cấu hình Supabase (schema, email template, redirect) | Chờ |
