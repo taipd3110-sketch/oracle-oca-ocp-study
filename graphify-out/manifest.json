@@ -6,9 +6,9 @@
     "semantic_hash": ""
   },
   ".github/workflows/deploy.yml": {
-    "mtime": 1796462156.1589503,
-    "seen": 1796497141.3733501,
-    "ast_hash": "a2dd24fa62d2b9d5e63a3295dc8a673e",
+    "mtime": 1796518900.4235227,
+    "seen": 1796521990.9765558,
+    "ast_hash": "30d2365093268ffad4e9f76ecc426650",
     "semantic_hash": ""
   },
   "astro.config.mjs": {
@@ -42,9 +42,9 @@
     "semantic_hash": ""
   },
   "src/components/AuthGate.tsx": {
-    "mtime": 1796460587.6356084,
-    "seen": 1796497141.3733666,
-    "ast_hash": "4115ceefd51f9d2985536601e658053c",
+    "mtime": 1796521944.7235382,
+    "seen": 1796521990.976887,
+    "ast_hash": "c8cd26d25be5be2ee9a2d3a48b42fd91",
     "semantic_hash": ""
   },
   "src/components/ExamSim.tsx": {
@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "src/styles/theme.css": {
-    "mtime": 1796480403.0973866,
-    "seen": 1796497141.3735158,
-    "ast_hash": "22442e3f0513ae01158c48b11b409f98",
+    "mtime": 1796497757.2883813,
+    "seen": 1796521990.9778306,
+    "ast_hash": "0be161996cf2036dcc63ec58bb869dc0",
     "semantic_hash": ""
   },
   "tsconfig.json": {
@@ -390,9 +390,9 @@
     "semantic_hash": ""
   },
   "docs/board.md": {
-    "mtime": 1796496963.291019,
-    "seen": 1796497141.3738754,
-    "ast_hash": "e575a8c0fee0bde557b76904f4f8454d",
+    "mtime": 1796521592.7002568,
+    "seen": 1796521990.978424,
+    "ast_hash": "6dcffc78b3acec5bdb8146c5c17f4644",
     "semantic_hash": ""
   },
   "docs/design-detail.md": {
@@ -1425,6 +1425,18 @@
     "mtime": 1796497679.7923784,
     "seen": 1796497703.7173066,
     "ast_hash": "45845856710b860e757a2fc7e46ffcdb",
+    "semantic_hash": ""
+  },
+  "src/components/auth.test.ts": {
+    "mtime": 1796521959.0795386,
+    "seen": 1796521990.9770792,
+    "ast_hash": "bb958a9e9cdc9a93819f073c369094bc",
+    "semantic_hash": ""
+  },
+  "src/components/auth.ts": {
+    "mtime": 1796521925.1835375,
+    "seen": 1796521990.977081,
+    "ast_hash": "f54514c74a6d9c16d4bb4feb9384facf",
     "semantic_hash": ""
   },
   "package-lock.json": {
