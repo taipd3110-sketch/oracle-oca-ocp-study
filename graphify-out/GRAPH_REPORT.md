@@ -1,23 +1,23 @@
 # Graph Report - oracle-oca-ocp-study  (2026-12-06)
 
 ## Corpus Check
-- 240 files · ~203,455 words
+- 247 files · ~205,622 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 3 file(s) not represented in the graph (top: (none) 2, .ponytail 1)
 
 ## Summary
-- 1869 nodes · 2253 edges · 183 communities (127 shown, 56 thin omitted)
-- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 125 edges (avg confidence: 0.94)
+- 1896 nodes · 2311 edges · 181 communities (126 shown, 55 thin omitted)
+- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 129 edges (avg confidence: 0.94)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `34647562`
+- Built from commit: `6fc3de90`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
 - Quiz
-- dependencies
+- package.json
 - Báo cáo BA, đợt 1 (2026-12-05)
 - steps
 - merge.py
@@ -35,7 +35,7 @@
 - env.d.ts
 - CLAUDE.md
 - .claude/CLAUDE.md
-- Quiz.tsx
+- url
 - decisions.md
 - README.md
 - architectures/index.md
@@ -44,7 +44,7 @@
 - oca/index.md
 - tuning/index.md
 - architecture.md
-- Thiết kế chi tiết
+- banks.ts
 - rman-backup-recovery.md
 - Khái niệm chính
 - 03-thuc-hien-backup.md
@@ -101,7 +101,7 @@
 - unique_ids
 - Khái niệm chính
 - T-03a — E2E Playwright: lộ trình, TodayCard, điều hướng, base path, 404
-- exam-state.ts
+- Product backlog
 - Khái niệm chính
 - Khái niệm chính
 - Khái niệm chính
@@ -117,12 +117,11 @@
 - UX-03a: Demo giao diện kiểu khóa học, màu ocean blue
 - lab-15-recovery.mdx
 - @astrojs/starlight
-- UX-03b-4: Màn học bài (course-player look)
+- LessonFooter.tsx
 - data-guard.mdx
 - multitenant-cdb-pdb.mdx
 - lab-18-performance.mdx
 - lab-19-sql-tuning.mdx
-- banks.test.ts
 - Token đã đổi
 - Q-07 — Gộp cặp trùng mà fuzzy dedupe bỏ sót
 - asm-grid-infrastructure.mdx
@@ -130,8 +129,6 @@
 - rac.mdx
 - single-instance.mdx
 - lab-20-resource-manager.mdx
-- memStore
-- Security review
 - Q-06 — Cờ `possible-missing-exhibit` (BUG-T04-01/02)
 - scripts
 - so-sanh-mo-hinh.md
@@ -147,7 +144,7 @@
 - Q-14: Ghi chú tiếng Việt cho 1z0-082, topic "instance"
 - Q-18: Giải thích tiếng Việt cho các topic nhỏ còn lại (1z0-082)
 - Báo cáo SA, đợt 1 (2026-12-05)
-- package.json
+- devDependencies
 - build_banks.sh
 - Q-11: Giải thích tiếng Việt cho 1z0-082, topic "network"
 - Q-12: Giải thích tiếng Việt cho 1z0-082, topic backup-recovery
@@ -181,9 +178,9 @@
 ## God Nodes (most connected - your core abstractions)
 1. `Quiz()` - 38 edges
 2. `syncProgress()` - 33 edges
-3. `loadProgress()` - 23 edges
-4. `pushProgress()` - 23 edges
-5. `url()` - 20 edges
+3. `url()` - 23 edges
+4. `loadProgress()` - 23 edges
+5. `pushProgress()` - 23 edges
 6. `saveProgress()` - 20 edges
 7. `mergeProgress()` - 16 edges
 8. `ExamSim()` - 15 edges
@@ -197,27 +194,27 @@
   docs/design-detail.md → src/components/quiz-logic.ts
 - `4.4 Thi mô phỏng ExamSim (FR-4, L3)` --references--> `buildExam()`  [INFERRED]
   docs/test-plan.md → src/components/quiz-logic.ts
-- `What changed (src/components/Quiz.tsx only, 356 -> 328 lines)` --references--> `start()`  [INFERRED]
-  docs/reports/d-12.md → src/components/Quiz.tsx
 - `E5. Ôn câu sai và câu gắn sao` --references--> `recordAnswer()`  [INFERRED]
   docs/backlog.md → src/components/quiz-logic.ts
+- `What changed (src/components/Quiz.tsx only, 356 -> 328 lines)` --references--> `start()`  [INFERRED]
+  docs/reports/d-12.md → src/components/Quiz.tsx
 
 ## Import Cycles
 - None detected.
 
-## Communities (183 total, 56 thin omitted)
+## Communities (181 total, 55 thin omitted)
 
 ### Community 0 - "Quiz"
 Cohesion: 0.15
-Nodes (25): E4. Thi mô phỏng, E8. Phi chức năng, 1. Module và trách nhiệm, clearExamState(), rebuildQuestions(), ExamSim(), exit(), finish() (+17 more)
+Nodes (24): E4. Thi mô phỏng, E8. Phi chức năng, 1. Module và trách nhiệm, clearExamState(), rebuildQuestions(), ExamSim(), exit(), finish() (+16 more)
 
-### Community 1 - "dependencies"
-Cohesion: 0.20
-Nodes (10): dependencies, @astrojs/markdown-remark@^7.3.10, @astrojs/starlight@^0.43.2, react@^19.3.1, react-dom@^19.3.1, @supabase/supabase-js@^2.120.0, unist-util-visit@^5.2.0, @astrojs/markdown-remark (+2 more)
+### Community 1 - "package.json"
+Cohesion: 0.14
+Nodes (17): dependencies, astro@^7.4.14, @astrojs/markdown-remark@^7.3.10, @astrojs/react@^7.1.9, @astrojs/starlight@^0.43.2, react@^19.3.1, react-dom@^19.3.1, unist-util-visit@^5.2.0 (+9 more)
 
 ### Community 2 - "Báo cáo BA, đợt 1 (2026-12-05)"
-Cohesion: 0.40
-Nodes (4): Báo cáo BA, đợt 1 (2026-12-05), Câu hỏi mở cho chủ dự án, Ghi chú bàn giao, Đã làm
+Cohesion: 0.33
+Nodes (5): 10 khoảng trống ưu tiên cho Dev (xếp hạng), Báo cáo BA, đợt 1 (2026-12-05), Câu hỏi mở cho chủ dự án, Ghi chú bàn giao, Đã làm
 
 ### Community 3 - "steps"
 Cohesion: 0.05
@@ -228,8 +225,8 @@ Cohesion: 0.05
 Nodes (41): 10. Object invalid, index unusable, statistics, 11. Distributed transaction treo (ORA-01591), 1. Instance và database, 2. Session, 3. Blocking và lock, 4. Top SQL, 5. Wait event, 6. Dung lượng: tablespace, temp, undo, FRA (+33 more)
 
 ### Community 6 - "banks.ts"
-Cohesion: 0.07
-Nodes (39): Câu hỏi mở cho chủ dự án (Tai), E1. Lộ trình và học hằng ngày, E2. Nội dung học (công khai), E3. Luyện tập, E5. Ôn câu sai và câu gắn sao, E6. Đăng nhập và đồng bộ, E7. Quản trị ngân hàng câu hỏi, Product backlog (+31 more)
+Cohesion: 0.06
+Nodes (48): E7. Quản trị ngân hàng câu hỏi, auth.ts API (for Task B content gating), Open issues / handoff, Supabase settings needed (ops, not code), UX-04a — Auth rework: email + password (+ admin convenience, guest tiers), Verification, What changed, @supabase/supabase-js@^2.120.0 (+40 more)
 
 ### Community 7 - "Ponytail Help"
 Cohesion: 0.22
@@ -267,9 +264,9 @@ Nodes (3): Frontmatter và khung, Quy tắc, Viết lab thực hành
 Cohesion: 0.50
 Nodes (3): Boundaries, Output, Scan
 
-### Community 19 - "Quiz.tsx"
-Cohesion: 0.14
-Nodes (19): Phát triển web, 3. Supabase schema và RLS rationale, Thay đổi, react, BankError, loadBank(), ExamState, LESSON_BY_TOPIC (+11 more)
+### Community 19 - "url"
+Cohesion: 0.24
+Nodes (8): Accessibility, Kiểm tra, Nội dung mỗi trang, Số liệu suy ra, UX-03b-3: Trang khóa học (course overview) OCA & OCP, TodayCard(), roadmapStatus(), url()
 
 ### Community 29 - "architectures/index.md"
 Cohesion: 0.50
@@ -295,9 +292,9 @@ Nodes (5): Các trang, Công cụ theo license, Lớp nào tác động lớn nh
 Cohesion: 0.04
 Nodes (40): ADR-0001: Static site trên GitHub Pages, project-site base path, Bối cảnh, Hệ quả, Phương án đã cân nhắc, Quyết định, ADR-0002: Supabase cho auth, đồng bộ tiến độ và gated question banks, Bối cảnh, Hệ quả (+32 more)
 
-### Community 40 - "Thiết kế chi tiết"
-Cohesion: 0.13
-Nodes (14): 2.1 Question (JSON trong `question_banks.questions`), 2.2 Progress (localStorage key `oracle-study-progress-v1`, và `progress.data` jsonb), 2.3 Exam config (`src/data/exams.ts`), 2. Data model, 4.1 Luồng hiện tại (`AuthGate.tsx`), 4.2 Vấn đề và khuyến nghị, 4.3 Sequence (OTP), 4.4 Checklist cấu hình Supabase (owner, một lần) (+6 more)
+### Community 40 - "banks.ts"
+Cohesion: 0.06
+Nodes (32): Phát triển web, 2.1 Question (JSON trong `question_banks.questions`), 2.2 Progress (localStorage key `oracle-study-progress-v1`, và `progress.data` jsonb), 2.3 Exam config (`src/data/exams.ts`), 2. Data model, 3. Supabase schema và RLS rationale, 4.1 Luồng hiện tại (`AuthGate.tsx`), 4.2 Vấn đề và khuyến nghị (+24 more)
 
 ### Community 41 - "rman-backup-recovery.md"
 Cohesion: 0.09
@@ -464,12 +461,12 @@ Cohesion: 0.06
 Nodes (35): buffer busy waits, Bảng tra nhanh, cursor: pin S wait on X, db file scattered read, db file sequential read, direct path read / direct path write (temp), enq: TM - contention, enq: TX - index contention (+27 more)
 
 ### Community 82 - "roadmap.e2e.ts"
-Cohesion: 0.26
-Nodes (5): basePath(), clickAndGetStatus(), watchErrors(), SECTIONS, @playwright/test
+Cohesion: 0.23
+Nodes (6): Case (mỗi case chạy trên cả 2 base), basePath(), clickAndGetStatus(), watchErrors(), SECTIONS, @playwright/test
 
 ### Community 83 - "CoursePage.tsx"
-Cohesion: 0.09
-Nodes (36): Nợ kỹ thuật ghi nhận khi rà code (cho Dev, không phải story), 6. Sync / merge algorithm, Finding cho Dev (xếp theo mức độ), Tiến độ được nối thế nào, Theo spec §4, New / changed API (`src/components/quiz-logic.ts`), Schema, Tests (+28 more)
+Cohesion: 0.11
+Nodes (28): Đã tạo, New / changed API (`src/components/quiz-logic.ts`), Schema, Tests, UX-03b-6: Per-lesson/lab progress (by slug), CoursePage(), hours(), ICON (+20 more)
 
 ### Community 84 - "Checklist results"
 Cohesion: 0.22
@@ -488,8 +485,8 @@ Cohesion: 0.08
 Nodes (23): AMM, ASMM và manual, Checklist, CURSOR_SHARING: cẩn thận, DB_FILE_MULTIBLOCK_READ_COUNT, FILESYSTEMIO_OPTIONS, Giá trị tối thiểu dưới ASMM, INMEMORY_SIZE, Lỗi thường gặp (+15 more)
 
 ### Community 88 - "Quiz.tsx"
-Cohesion: 0.18
-Nodes (9): D-08: Giải thích tiếng Việt + badge AI / Đã rà soát (US-26), Option, Question, Score, toggleKey(), toggleStarred(), toggleStar(), SessionSummary (+1 more)
+Cohesion: 0.09
+Nodes (24): D-08: Giải thích tiếng Việt + badge AI / Đã rà soát (US-26), EXAM_STATE_KEY, ExamState, isExpired(), loadExamState(), SavedPhase, saveExamState(), secondsLeft() (+16 more)
 
 ### Community 89 - "09-resource-manager-scheduler.md"
 Cohesion: 0.10
@@ -500,12 +497,12 @@ Cohesion: 0.10
 Nodes (19): AutoUpgrade, Chuẩn bị hệ điều hành, Cài silent bằng response file, Cài đặt image-based (18c+), Gỡ cài đặt, Khác biệt 12c → 19c, Khái niệm chính, Liên kết (+11 more)
 
 ### Community 91 - "course.ts"
-Cohesion: 0.05
-Nodes (42): A11y, Kiểm tra, Tiến độ (nguồn dữ liệu), UX-03b-2 — Trang chủ (course-platform home), Accessibility, Kiểm tra, Nội dung mỗi trang, Số liệu suy ra (+34 more)
+Cohesion: 0.08
+Nodes (21): A11y, Kiểm tra, Tiến độ (nguồn dữ liệu), UX-03b-2 — Trang chủ (course-platform home), CSS, Kiểm tra, Ngoài phạm vi / lưu ý, UX-03b-5: Luyện đề — áp giao diện demo ocean (+13 more)
 
 ### Community 92 - "4. Test case"
-Cohesion: 0.11
-Nodes (18): 1. Phạm vi, 2. Cấp độ kiểm thử, 3. Môi trường, 4.1 Lộ trình, RoadmapTracker, TodayCard (FR-1, L1), 4.2 Bài học, điều hướng, base path (FR-2), 4.3 Luyện tập Quiz và tổng kết phiên (FR-3, FR-5, L2, L4), 4.4 Thi mô phỏng ExamSim (FR-4, L3), 4.5 Đăng nhập OTP, allowlist (FR-6.1-6.3, L5) (+10 more)
+Cohesion: 0.10
+Nodes (19): 1. Phạm vi, 2. Cấp độ kiểm thử, 3. Môi trường, 4.1 Lộ trình, RoadmapTracker, TodayCard (FR-1, L1), 4.2 Bài học, điều hướng, base path (FR-2), 4.3 Luyện tập Quiz và tổng kết phiên (FR-3, FR-5, L2, L4), 4.4 Thi mô phỏng ExamSim (FR-4, L3), 4.5 Đăng nhập OTP, allowlist (FR-6.1-6.3, L5) (+11 more)
 
 ### Community 93 - "parse.py"
 Cohesion: 0.17
@@ -520,12 +517,12 @@ Cohesion: 0.12
 Nodes (16): ADDM, ASH (Active Session History), Automated maintenance tasks, AWR (Automatic Workload Repository), AWR trong CDB/PDB, Khác biệt 12c → 19c, Khái niệm chính, Liên kết (+8 more)
 
 ### Community 96 - "T-03a — E2E Playwright: lộ trình, TodayCard, điều hướng, base path, 404"
-Cohesion: 0.33
-Nodes (5): Bug, Case (mỗi case chạy trên cả 2 base), Cách chạy, Ngoài phạm vi T-03a, T-03a — E2E Playwright: lộ trình, TodayCard, điều hướng, base path, 404
+Cohesion: 0.40
+Nodes (4): Bug, Cách chạy, Ngoài phạm vi T-03a, T-03a — E2E Playwright: lộ trình, TodayCard, điều hướng, base path, 404
 
-### Community 97 - "exam-state.ts"
-Cohesion: 0.26
-Nodes (7): EXAM_STATE_KEY, isExpired(), loadExamState(), SavedPhase, saveExamState(), secondsLeft(), Store
+### Community 97 - "Product backlog"
+Cohesion: 0.15
+Nodes (12): Câu hỏi mở cho chủ dự án (Tai), E1. Lộ trình và học hằng ngày, E2. Nội dung học (công khai), E3. Luyện tập, E5. Ôn câu sai và câu gắn sao, E6. Đăng nhập và đồng bộ, Nợ kỹ thuật ghi nhận khi rà code (cho Dev, không phải story), Product backlog (+4 more)
 
 ### Community 98 - "Khái niệm chính"
 Cohesion: 0.12
@@ -548,8 +545,8 @@ Cohesion: 0.12
 Nodes (15): Bind variable, cursor sharing và adaptive feature, Cost-based optimizer (CBO) hoạt động thế nào, Các định dạng DBMS_XPLAN hữu ích, Hint: dùng có kiểm soát, Index, Liên kết, Lỗi thường gặp, Optimizer statistics (+7 more)
 
 ### Community 103 - "syncProgress"
-Cohesion: 0.10
-Nodes (24): 10 khoảng trống ưu tiên cho Dev (xếp hạng), D-03 — SYNC-01/SYNC-02 progress merge fix, D-04 — SYNC-03/SYNC-04 flush on leave + sync status, Cause, D-17: SYNC-07, the first sync no longer overwrites an answer given during it, Fix (`src/components/sync.ts` only), Tests, Sync (`src/components/sync.ts`) (+16 more)
+Cohesion: 0.09
+Nodes (37): 6. Sync / merge algorithm, D-03 — SYNC-01/SYNC-02 progress merge fix, D-04 — SYNC-03/SYNC-04 flush on leave + sync status, Cause, D-17: SYNC-07, the first sync no longer overwrites an answer given during it, Fix (`src/components/sync.ts` only), Tests, Thay đổi (+29 more)
 
 ### Community 104 - "Khái niệm chính"
 Cohesion: 0.13
@@ -587,9 +584,9 @@ Nodes (11): Chuẩn bị, Các bước, Câu hỏi suy ngẫm, Dọn dẹp, Ki�
 Cohesion: 0.27
 Nodes (4): @astrojs/starlight, markDone(), slugFromHref(), collections
 
-### Community 113 - "UX-03b-4: Màn học bài (course-player look)"
-Cohesion: 0.40
-Nodes (4): Deferrals (follow-up), Files changed, UX-03b-4: Màn học bài (course-player look), Verify
+### Community 113 - "LessonFooter.tsx"
+Cohesion: 0.15
+Nodes (15): Deferrals (follow-up), Files changed, UX-03b-4: Màn học bài (course-player look), Verify, react, LessonFooter(), onSaveNote(), toggleDone() (+7 more)
 
 ### Community 114 - "data-guard.mdx"
 Cohesion: 0.18
@@ -631,10 +628,6 @@ Nodes (9): Các bước cài đặt (19c trên OL8, silent), Kiểm tra sau cài
 Cohesion: 0.20
 Nodes (9): Chuẩn bị, Các bước, Câu hỏi suy ngẫm, Dọn dẹp, Kiểm tra kết quả, Mục tiêu, Phần A – Tạo user, consumer group và mapping, Phần B – Plan, directive, kích hoạt và kiểm thử (+1 more)
 
-### Community 127 - "Security review"
-Cohesion: 0.20
-Nodes (9): Security review, T1. Rò rỉ bank vào build công khai hoặc repo, T2. RLS bypass, T3. Auth flow, T4. Secret handling, T5. XSS từ văn bản import, T6. CI/CD và hosting, T7. Vận hành Supabase free (+1 more)
-
 ### Community 128 - "Q-06 — Cờ `possible-missing-exhibit` (BUG-T04-01/02)"
 Cohesion: 0.29
 Nodes (6): Ghi chú, Kết quả (build lại toàn bộ vào `/tmp/q06build`, so với bản sao `/tmp/q06-before`), Q-06 — Cờ `possible-missing-exhibit` (BUG-T04-01/02), Recall trên danh sách đã biết (1z0-082), Spot-check 5 câu mới được gắn cờ (đối chiếu PDF gốc), Thay đổi
@@ -664,8 +657,8 @@ Cohesion: 0.29
 Nodes (6): Chuẩn bị, Các bước, Câu hỏi suy ngẫm, Dọn dẹp, Kiểm tra kết quả, Mục tiêu
 
 ### Community 136 - "astro.config.mjs"
-Cohesion: 0.22
-Nodes (7): oceanCode, stripDump, astro@^7.4.14, @astrojs/react@^7.1.9, astro, @astrojs/react, rehypeBase()
+Cohesion: 0.40
+Nodes (3): oceanCode, stripDump, rehypeBase()
 
 ### Community 137 - "Q-15: Giải thích tiếng Việt cho 1z0-082, topic "storage-space""
 Cohesion: 0.33
@@ -692,12 +685,12 @@ Cohesion: 0.40
 Nodes (4): Các câu đã chú thích, Q-18: Giải thích tiếng Việt cho các topic nhỏ còn lại (1z0-082), Topic phân loại chưa chuẩn (không sửa, chỉ ghi nhận), Đáp án nghi ngờ
 
 ### Community 143 - "Báo cáo SA, đợt 1 (2026-12-05)"
-Cohesion: 0.50
-Nodes (3): Báo cáo SA, đợt 1 (2026-12-05), Ghi chú cho agent khác, Việc cho owner (cấu hình, không phải code)
+Cohesion: 0.40
+Nodes (4): Báo cáo SA, đợt 1 (2026-12-05), Finding cho Dev (xếp theo mức độ), Ghi chú cho agent khác, Việc cho owner (cấu hình, không phải code)
 
-### Community 145 - "package.json"
-Cohesion: 0.22
-Nodes (10): devDependencies, @playwright/test@^1.65.2, typescript@^6.0.3, vitest@^5.1.2, name, private, type, version (+2 more)
+### Community 145 - "devDependencies"
+Cohesion: 0.40
+Nodes (5): devDependencies, @playwright/test@^1.65.2, typescript@^6.0.3, vitest@^5.1.2, typescript
 
 ### Community 146 - "build_banks.sh"
 Cohesion: 0.80
@@ -717,23 +710,23 @@ Nodes (3): Doubtful answers (not changed, flagged in note), Q-16: Vietnamese not
 
 ## Knowledge Gaps
 - **1 isolated node(s):** `astro/tsconfigs/strict`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1350 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **56 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1360 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **55 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `url()` connect `Quiz.tsx` to `Quiz`, `banks.ts`, `Thiết kế chi tiết`, `finalize`, `CoursePage.tsx`, `course.ts`, `4. Test case`?**
-  _High betweenness centrality (0.022) - this node is a cross-community bridge._
+- **Why does `url()` connect `url` to `Quiz`, `banks.ts`, `syncProgress`, `banks.ts`, `finalize`, `CoursePage.tsx`, `Quiz.tsx`, `course.ts`, `4. Test case`?**
+  _High betweenness centrality (0.031) - this node is a cross-community bridge._
 - **Are the 12 inferred relationships involving `syncProgress()` (e.g. with `E6. Đăng nhập và đồng bộ` and `1. Module và trách nhiệm`) actually correct?**
   _`syncProgress()` has 12 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `astro/tsconfigs/strict` to the rest of the system?**
   _1 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `Quiz` be split into smaller, more focused modules?**
-  _Cohesion score 0.1477832512315271 - nodes in this community are weakly interconnected._
-- **Why does `react` connect `Quiz.tsx` to `package.json`, `CoursePage.tsx`, `dependencies`, `banks.ts`?**
-  _High betweenness centrality (0.016) - this node is a cross-community bridge._
-- **Are the 3 inferred relationships involving `loadProgress()` (e.g. with `6. Sync / merge algorithm` and `Thay đổi`) actually correct?**
-  _`loadProgress()` has 3 INFERRED edges - model-reasoned connections that need verification._
+- **Should `package.json` be split into smaller, more focused modules?**
+  _Cohesion score 0.1437908496732026 - nodes in this community are weakly interconnected._
+- **Why does `T-02 Kiểm tra link` connect `finalize` to `url`?**
+  _High betweenness centrality (0.026) - this node is a cross-community bridge._
+- **Are the 6 inferred relationships involving `url()` (e.g. with `Phát triển web` and `1. Module và trách nhiệm`) actually correct?**
+  _`url()` has 6 INFERRED edges - model-reasoned connections that need verification._
 - **Should `steps` be split into smaller, more focused modules?**
   _Cohesion score 0.05128205128205128 - nodes in this community are weakly interconnected._

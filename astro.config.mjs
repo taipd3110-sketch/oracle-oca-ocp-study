@@ -43,13 +43,14 @@ export default defineConfig({
       description: 'Lộ trình 30 ngày ôn thi OCA/OCP Oracle 19c, lab và sổ tay DBA',
       defaultLocale: 'root',
       locales: { root: { label: 'Tiếng Việt', lang: 'vi' } },
-      customCss: ['./src/styles/theme.css', './src/styles/practice.css', './src/styles/home.css', './src/styles/lesson.css', './src/styles/course.css'],
+      customCss: ['./src/styles/theme.css', './src/styles/practice.css', './src/styles/home.css', './src/styles/lesson.css', './src/styles/course.css', './src/styles/gate.css'],
       expressiveCode: {
         themes: [oceanCode],
         useStarlightDarkModeSwitch: false,
         styleOverrides: { borderColor: '#1E3A57', borderRadius: '0.625rem' },
       },
       components: {
+        Head: './src/components/overrides/Head.astro',
         Sidebar: './src/components/overrides/Sidebar.astro',
         Pagination: './src/components/overrides/Pagination.astro',
         Footer: './src/components/overrides/Footer.astro',

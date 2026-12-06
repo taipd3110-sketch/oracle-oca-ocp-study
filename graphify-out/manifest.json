@@ -12,9 +12,9 @@
     "semantic_hash": ""
   },
   "astro.config.mjs": {
-    "mtime": 1796496744.888345,
-    "seen": 1796497141.3733532,
-    "ast_hash": "ea9f8152f026eb739633acbf0e33aa59",
+    "mtime": 1796522435.0555556,
+    "seen": 1796522532.9707868,
+    "ast_hash": "5f5d19dea662e5d9132e8f24122ecec8",
     "semantic_hash": ""
   },
   "package.json": {
@@ -1437,6 +1437,48 @@
     "mtime": 1796521925.1835375,
     "seen": 1796521990.977081,
     "ast_hash": "f54514c74a6d9c16d4bb4feb9384facf",
+    "semantic_hash": ""
+  },
+  "src/components/LoginScreen.tsx": {
+    "mtime": 1796522370.8635533,
+    "seen": 1796522532.9710598,
+    "ast_hash": "fac7ab625abc3c814e4962cadfd98cbb",
+    "semantic_hash": ""
+  },
+  "src/components/gate-rules.test.ts": {
+    "mtime": 1796522349.9395525,
+    "seen": 1796522532.9712102,
+    "ast_hash": "0a9d11794a164130f804fd1691e9e9d5",
+    "semantic_hash": ""
+  },
+  "src/components/gate-rules.ts": {
+    "mtime": 1796522339.7155523,
+    "seen": 1796522532.9712114,
+    "ast_hash": "88d4b8e52abb1ddd6e736240471de212",
+    "semantic_hash": ""
+  },
+  "src/components/overrides/Head.astro": {
+    "mtime": 1796522418.795555,
+    "seen": 1796522532.9712305,
+    "ast_hash": "6fd37bad09906e6a00aba516c9c413e8",
+    "semantic_hash": ""
+  },
+  "src/styles/gate.css": {
+    "mtime": 1796522429.5075555,
+    "seen": 1796522532.9715827,
+    "ast_hash": "e3093694ab6e2361f41345c305b7fd41",
+    "semantic_hash": ""
+  },
+  "docs/reports/ux-04a-auth.md": {
+    "mtime": 1796522016.3595407,
+    "seen": 1796522532.973018,
+    "ast_hash": "5ae338f5afa563567f132eabbecdd736",
+    "semantic_hash": ""
+  },
+  "src/content/docs/login.mdx": {
+    "mtime": 1796522422.1835551,
+    "seen": 1796522532.9743876,
+    "ast_hash": "6a3a0bf8729cba1a705c33bd422c0be2",
     "semantic_hash": ""
   },
   "package-lock.json": {

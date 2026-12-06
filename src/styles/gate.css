@@ -1,0 +1,48 @@
+/* UX-04b: site-wide content gate styling. Only new classes here; the login card
+ * reuses .quiz-card.auth / .btn-row / .primary / .link / .hint / .src from theme.css. */
+
+/* Hide locked content until the gate reveals it (class set only on locked pages). */
+html.gate-checking .sl-markdown-content,
+html.gate-checking main {
+  visibility: hidden;
+}
+
+/* Login screen (page /login/, splash template): center the auth card. */
+.gate-login {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-6, 2rem) 0;
+}
+.gate-login .quiz-card.auth {
+  width: 100%;
+  max-width: 28rem;
+}
+
+/* Guest entry block under the sign-in form. */
+.gate-guest {
+  margin-top: var(--space-5, 1.5rem);
+  padding-top: var(--space-4, 1rem);
+  border-top: 1px solid var(--border, var(--sl-color-gray-5));
+}
+.gate-guest-btn {
+  width: 100%;
+}
+.gate-guest .src {
+  margin-top: var(--space-2, 0.5rem);
+}
+
+/* Site-wide header auth control. */
+.gate-auth {
+  display: flex;
+  align-items: center;
+}
+.gate-auth-btn {
+  font-size: 0.85rem;
+  color: var(--sl-color-text-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+.gate-auth button.gate-auth-btn {
+  min-height: 0;
+}

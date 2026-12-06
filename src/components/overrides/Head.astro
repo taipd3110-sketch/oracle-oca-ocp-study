@@ -1,0 +1,97 @@
+---
+/* UX-04b: site-wide content gate. Wraps Starlight's default <Head>, then adds a
+ * client gate. Preview vs locked is decided HERE at build time from the page's
+ * own URL (reliable even for the 404 route), via the shared gate-rules helper,
+ * and passed to the browser as window.__gate. A tiny inline script hides locked
+ * content immediately (no flash); a module script does the async admin check,
+ * the entry redirect, and the header auth control. */
+import Default from '@astrojs/starlight/components/Head.astro';
+import { relSlug, isPreviewSlug, isHomeSlug } from '../gate-rules';
+
+const base = import.meta.env.BASE_URL || '/';
+const rel = relSlug(Astro.url.pathname, base);
+const locked = !isPreviewSlug(rel);
+const home = isHomeSlug(rel);
+---
+
+<Default {...Astro.props} />
+
+{/* Runs synchronously in <head>: hide locked content before it paints. */}
+<script is:inline define:vars={{ locked, home, base }}>
+  window.__gate = { locked, home, base };
+  if (locked) document.documentElement.classList.add('gate-checking');
+</script>
+
+{/* If JS is off, never leave a locked page permanently blank (content isn't secret). */}
+<noscript><style>html.gate-checking .sl-markdown-content, html.gate-checking main { visibility: visible !important; }</style></noscript>
+
+<script>
+  import { supabase } from '../../lib/supabase';
+  import { isAdmin, currentSession } from '../auth';
+
+  const g = window.__gate || { locked: false, home: false, base: '/' };
+  const base = g.base || '/';
+  const reveal = () => document.documentElement.classList.remove('gate-checking');
+
+  function loginUrl(withNext) {
+    let u = base.replace(/\/$/, '') + '/login/';
+    if (withNext) u += '?next=' + encodeURIComponent(location.pathname);
+    return u;
+  }
+  function hasGuest() {
+    try { return localStorage.getItem('guest') === '1'; } catch { return false; }
+  }
+
+  // Gate: locked pages need admin; home redirects first-time visitors to login.
+  (async () => {
+    if (!supabase) { reveal(); return; } // local dev / no backend: no gate
+    if (g.locked) {
+      if (await isAdmin()) reveal();
+      else location.replace(loginUrl(true));
+      return;
+    }
+    if (g.home) {
+      const session = await currentSession();
+      if (!session && !hasGuest()) location.replace(loginUrl(false));
+    }
+  })();
+
+  // Site-wide header auth control: "Đăng nhập" / "Đăng xuất (email)".
+  function render(session) {
+    const host = document.querySelector('.header .right-group') || document.querySelector('.header');
+    if (!host) return;
+    let el = host.querySelector('.gate-auth');
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'gate-auth';
+      host.insertBefore(el, host.firstChild);
+    }
+    if (session) {
+      const email = session.user && session.user.email ? session.user.email : '';
+      el.textContent = '';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'link gate-auth-btn';
+      btn.textContent = 'Đăng xuất' + (email ? ' (' + email + ')' : '');
+      btn.addEventListener('click', async () => {
+        if (supabase) await supabase.auth.signOut();
+        try { localStorage.removeItem('guest'); } catch { /* ignore */ }
+        location.replace(loginUrl(false));
+      });
+      el.appendChild(btn);
+    } else {
+      const a = document.createElement('a');
+      a.className = 'gate-auth-btn';
+      a.href = loginUrl(false);
+      a.textContent = 'Đăng nhập';
+      el.textContent = '';
+      el.appendChild(a);
+    }
+  }
+
+  if (supabase) {
+    currentSession().then(render);
+    supabase.auth.onAuthStateChange((_e, s) => render(s));
+    document.addEventListener('astro:page-load', () => currentSession().then(render));
+  }
+</script>
