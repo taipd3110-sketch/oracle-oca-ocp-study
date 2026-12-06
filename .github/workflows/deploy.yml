@@ -34,8 +34,7 @@ jobs:
           PUBLIC_SUPABASE_ANON_KEY: ${{ vars.PUBLIC_SUPABASE_ANON_KEY }}
         run: |
           if [ -z "$PUBLIC_SUPABASE_URL" ] || [ -z "$PUBLIC_SUPABASE_ANON_KEY" ]; then
-            echo "::error::Thiếu biến repo PUBLIC_SUPABASE_URL / PUBLIC_SUPABASE_ANON_KEY: Settings → Secrets and variables → Actions → Variables"
-            exit 1
+            echo "::warning::Chưa có biến repo PUBLIC_SUPABASE_URL / PUBLIC_SUPABASE_ANON_KEY — trang học công khai vẫn chạy, nhưng đăng nhập/đồng bộ/luyện dump sẽ tắt cho tới khi thêm biến ở Settings → Secrets and variables → Actions → Variables"
           fi
       - name: Build
         env:
