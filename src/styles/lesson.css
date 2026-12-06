@@ -91,12 +91,17 @@
 /* The override Pagination.astro drops Starlight's scoped grid layout, so define it here:
  * a clean auto-fit row that wraps to one column below ~18rem, no overlap. */
 .pagination-links {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
   gap: var(--space-3, 12px);
   margin-top: var(--space-6, 32px);
 }
+/* Equal-width buttons; a lone button is capped (does not stretch full width). */
 .pagination-links a {
+  flex: 1 1 0;
+  min-width: min(15rem, 100%);
+  max-width: 24rem;
   display: flex;
   align-items: center;
   gap: .5rem;
@@ -109,6 +114,8 @@
   transition: border-color var(--dur, .18s) var(--ease, ease), background-color var(--dur, .18s) var(--ease, ease);
 }
 .pagination-links a[rel="next"] { justify-content: flex-end; text-align: end; flex-direction: row-reverse; }
+/* When only "Bài tiếp" exists (e.g. first lesson), keep it aligned to the right. */
+.pagination-links a[rel="next"]:only-child { margin-inline-start: auto; }
 .pagination-links a:hover { border-color: var(--sl-color-accent); background: var(--surface-2); }
 .pagination-links a[rel="next"] {
   background: var(--btn-primary-bg);
