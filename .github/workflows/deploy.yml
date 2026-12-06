@@ -25,6 +25,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npx astro sync   # generate .astro/ types (astro:content, BASE_URL) for a clean checkout
       - run: npm test
       - run: npx tsc --noEmit
       - name: Check Supabase repo variables
