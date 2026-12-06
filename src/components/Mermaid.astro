@@ -1,0 +1,88 @@
+---
+/**
+ * Mermaid.astro — client-side rendered diagram, themed to the ocean palette.
+ * Renders in the browser (no build-time chromium needed, so CI stays green) and
+ * re-themes itself when the reader toggles light/dark. The raw source is kept in
+ * `data-src` so a re-render can restore it after mermaid replaces it with SVG.
+ *
+ * Usage (in MDX):
+ *   import Mermaid from '../../../components/Mermaid.astro';
+ *   <Mermaid code={`flowchart TB\n  A --> B`} caption="Sơ đồ ..." />
+ */
+interface Props { code: string; caption?: string; }
+const { code, caption } = Astro.props;
+---
+<figure class="mermaid-fig not-content">
+  <pre class="mermaid" data-src={code}>{code}</pre>
+  {caption && <figcaption>{caption}</figcaption>}
+</figure>
+
+<script>
+  import mermaid from 'mermaid';
+
+  function themeVars() {
+    const dark = document.documentElement.dataset.theme !== 'light';
+    return dark
+      ? {
+          background: '#0B1F33', primaryColor: '#12304c', primaryTextColor: '#E6F0F8',
+          primaryBorderColor: '#3F78B0', secondaryColor: '#15466e', tertiaryColor: '#0B1F33',
+          lineColor: '#7DC4FF', textColor: '#E6F0F8',
+          clusterBkg: '#0d2540', clusterBorder: '#1E3A57',
+          nodeBorder: '#3F78B0', edgeLabelBackground: '#0B1F33',
+          fontFamily: 'inherit', fontSize: '15px',
+        }
+      : {
+          background: '#ffffff', primaryColor: '#e8f1fb', primaryTextColor: '#0a2540',
+          primaryBorderColor: '#0b4f8a', secondaryColor: '#d7e8fa', tertiaryColor: '#f4f9ff',
+          lineColor: '#0b4f8a', textColor: '#0a2540',
+          clusterBkg: '#f4f9ff', clusterBorder: '#cfe0f0',
+          nodeBorder: '#0b4f8a', edgeLabelBackground: '#ffffff',
+          fontFamily: 'inherit', fontSize: '15px',
+        };
+  }
+
+  const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif";
+
+  let running = false;
+  async function renderAll() {
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>('pre.mermaid'));
+    if (!nodes.length || running) return;
+    running = true;
+    try {
+      if (document.fonts?.ready) await document.fonts.ready;
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'loose',
+        fontFamily: FONT,
+        // SVG text labels (not foreignObject) measure with getBBox, so nodes size to
+        // their text and labels are never clipped. Line breaks: use <br/> in the source.
+        flowchart: { htmlLabels: false, curve: 'basis', nodeSpacing: 55, rankSpacing: 65, padding: 12 },
+        themeVariables: { ...themeVars(), fontFamily: FONT },
+        theme: 'base',
+      });
+      for (const n of nodes) {
+        n.removeAttribute('data-processed');
+        const src = n.getAttribute('data-src');
+        if (src !== null) n.innerHTML = src;
+      }
+      await mermaid.run({ nodes });
+    } catch (e) {
+      console.error('[mermaid]', e);
+    } finally {
+      running = false;
+    }
+  }
+
+  renderAll();
+  let t: ReturnType<typeof setTimeout>;
+  new MutationObserver(() => { clearTimeout(t); t = setTimeout(renderAll, 60); })
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  document.addEventListener('astro:after-swap', renderAll);
+</script>
+
+<style is:global>
+  .mermaid-fig { margin: 1.5rem 0; }
+  .mermaid-fig .mermaid { background: transparent; border: 0; padding: 0; margin: 0; text-align: center; line-height: 1; overflow-x: auto; }
+  .mermaid-fig .mermaid svg { max-width: 100%; height: auto; }
+  .mermaid-fig figcaption { margin-top: .6rem; text-align: center; font-size: .9rem; color: var(--text-muted, var(--sl-color-gray-3)); }
+</style>

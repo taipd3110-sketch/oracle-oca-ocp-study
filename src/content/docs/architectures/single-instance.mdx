@@ -6,6 +6,7 @@ sidebar:
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
+import Mermaid from '../../../components/Mermaid.astro';
 
 ## Định nghĩa và khi nào dùng
 
@@ -31,22 +32,30 @@ Dùng khi:
 
 ## Sơ đồ
 
-```text
-           Client (SQL*Net)
-                 |
-            [ Listener :1521 ]
-                 |
-   +-------------v---------------------------------------+
-   |  INSTANCE (ORACLE_SID=ORCL)                         |
-   |  +-----------------------------------------------+  |
-   |  | SGA: Buffer cache | Shared pool | Redo buffer |  |
-   |  +-----------------------------------------------+  |
-   |  Server process (PGA) ...                           |
-   |  PMON SMON DBWn LGWR CKPT ARCn LREG MMON ...        |
-   +--------|-----------|------------|-------------------+
-            v           v            v
-      Datafiles    Online redo   Control files ---> Archived logs / FRA
-```
+<Mermaid caption="Single instance: một instance (SGA + background process) mở một database trên một máy chủ." code={`flowchart TB
+  C["Client (SQL*Net)"] --> L["Listener :1521"]
+  L --> SP["Server process (PGA):<br/>sort, hash, session"]
+  subgraph INST["INSTANCE — ORACLE_SID=ORCL (bộ nhớ)"]
+    direction TB
+    subgraph SGA["SGA — bộ nhớ dùng chung"]
+      BC["Buffer cache"]
+      SH["Shared pool"]
+      RB["Redo log buffer"]
+    end
+    BG["Background process:<br/>PMON · SMON · DBWn · LGWR<br/>CKPT · ARCn · LREG · MMON"]
+  end
+  SP --> SGA
+  BG --- SGA
+  subgraph DB["DATABASE — file trên đĩa"]
+    DF[("Datafiles")]
+    RL[("Online redo log")]
+    CF[("Control files")]
+  end
+  BG -- "DBWn ghi block" --> DF
+  BG -- "LGWR ghi redo" --> RL
+  BG -- "CKPT cập nhật SCN" --> CF
+  RL -- "ARCn" --> ARC[("Archived logs / FRA")]
+`} />
 
 ## Yêu cầu phần cứng và OS
 
