@@ -6,6 +6,7 @@ sidebar:
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
+import Mermaid from '../../../components/Mermaid.astro';
 
 ## Định nghĩa và khi nào dùng
 
@@ -35,17 +36,30 @@ Dùng khi: cần DR khác site, cần RPO gần 0, cần nâng cấp/vá với d
 
 ## Sơ đồ
 
-```text
-   Site A (primary)                                   Site B (standby)
-  +--------------------------+     redo (SYNC/ASYNC)   +--------------------------+
-  |  ORCL  (PRIMARY)         |  ---------------------> |  ORCL_STBY (PHYSICAL)    |
-  |  LGWR -> TTnn            |        Oracle Net       |  RFS -> standby redo log |
-  |  online redo -> ARCn     |  <- FAL (gap request) - |  MRP0 apply -> datafiles |
-  |  DMON (broker)           |  <====== broker =====>  |  DMON (broker)           |
-  +--------------------------+                         +--------------------------+
-                \                                          /
-                 \---------- Observer (site C, tùy chọn) --/
-```
+<Mermaid caption="Data Guard: primary gửi redo qua Oracle Net, standby nhận bằng RFS và áp dụng bằng MRP0; broker quản lý tập trung, observer cho Fast-Start Failover." code={`flowchart TB
+  CL["Client (SQL*Net)"] --> PRI
+  subgraph PRI["Site A — Primary: ORCL"]
+    direction TB
+    P1["LGWR → TTnn<br/>(redo transport)"]
+    P2["online redo → ARCn"]
+    PB["DMON (broker)"]
+  end
+  subgraph STB["Site B — Standby: ORCL_STBY (physical)"]
+    direction TB
+    S1["RFS → standby redo log"]
+    S2["MRP0 apply → datafiles"]
+    SB["DMON (broker)"]
+  end
+  P1 -- "redo SYNC/ASYNC<br/>(Oracle Net)" --> S1
+  S1 --> S2
+  S2 -. "FAL: gap request" .-> P2
+  PB <-- "broker" --> SB
+  CLR["Client read-only<br/>(Active Data Guard)"] -.-> STB
+  OBS["Observer<br/>(site C, tùy chọn — FSFO)"] -.-> PRI
+  OBS -.-> STB
+`} />
+
+
 
 ## Yêu cầu phần cứng và OS
 

@@ -6,6 +6,7 @@ sidebar:
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
+import Mermaid from '../../../components/Mermaid.astro';
 
 ## Định nghĩa và khi nào dùng
 
@@ -38,18 +39,21 @@ License 19c: tối đa 3 PDB do người dùng tạo trên mỗi CDB mà không 
 
 ## Sơ đồ
 
-```text
-  +---------------- CDB instance (SGA + background processes) ----------------+
-  |                                                                           |
-  |  CDB$ROOT (CON_ID 1)   PDB$SEED (2)    PDB1 (3)      PDB2 (4)    PDB3 (5)  |
-  |  SYSTEM SYSAUX         SYSTEM SYSAUX   SYSTEM SYSAUX SYSTEM ...  ...       |
-  |  UNDO TEMP             (read only)     UNDO TEMP     UNDO TEMP             |
-  |  common users C##*                     USERS APP     USERS                 |
-  +---------------------------------------------------------------------------+
-        |  control files  |  online redo logs (chung)  |  archived logs / FRA
-        v
-   Listener: service ORCL (root), pdb1, pdb2, app_svc ...
-```
+<Mermaid caption="Multitenant: một CDB gồm CDB$ROOT, PDB$SEED và nhiều PDB; mọi PDB dùng chung instance (SGA, background) và control file, online redo, undo cấp CDB." code={`flowchart TB
+  subgraph CDB["CDB — một instance (SGA + background process)"]
+    direction LR
+    ROOT["CDB$ROOT (CON_ID 1)<br/>SYSTEM · SYSAUX · UNDO · TEMP<br/>common users C##*"]
+    SEED["PDB$SEED (2)<br/>SYSTEM · SYSAUX<br/>(read only)"]
+    PDB1["PDB1 (3)<br/>SYSTEM · SYSAUX · USERS<br/>UNDO · TEMP"]
+    PDB2["PDB2 (4)<br/>SYSTEM · SYSAUX · APP<br/>UNDO · TEMP"]
+    PDB3["PDB3 (5)<br/>SYSTEM · SYSAUX · USERS<br/>UNDO · TEMP"]
+  end
+  CDB --> SHARED[("Dùng chung cấp CDB:<br/>control files · online redo log · archived log / FRA")]
+  LSNR["Listener"] --> SVC["Service: ORCL (root)<br/>pdb1 · pdb2 · app_svc ..."]
+  SVC --> CDB
+`} />
+
+
 
 ## Yêu cầu phần cứng và OS
 

@@ -5,6 +5,7 @@ sidebar:
   order: 1
 ---
 import { Aside } from '@astrojs/starlight/components';
+import Mermaid from '../../../../components/Mermaid.astro';
 
 ## Mục tiêu
 
@@ -100,14 +101,16 @@ Chỉ control file, datafile và online redo log được tính là **file của
 
 ### Cấu trúc logic và vật lý
 
-```text title="Quan hệ logic - vật lý"
-LOGIC                               VẬT LÝ
-Database
- └─ Tablespace  ─────────────────── 1..n Datafile
-     └─ Segment (bảng, index, undo…)
-         └─ Extent (dãy block liên tiếp, nằm trong 1 datafile)
-             └─ Oracle data block ── 1..n OS block
-```
+<Mermaid caption="Quan hệ logic - vật lý: Database → Tablespace → Segment → Extent → Oracle data block → OS block; một tablespace gồm 1..n datafile, mỗi extent nằm trọn trong một datafile." code={`flowchart TB
+  DB["Database"] --> TS["Tablespace"]
+  TS --> SEG["Segment<br/>(bảng, index, undo…)"]
+  SEG --> EXT["Extent<br/>(dãy block liên tiếp)"]
+  EXT --> OB["Oracle data block"]
+  OB --> OSB["1..n OS block"]
+  TS -. "1..n (vật lý)" .-> DF[("Datafile")]
+  EXT -. "nằm trọn trong" .-> DF
+`} />
+
 
 Một tablespace có thể có nhiều datafile, nhưng một datafile chỉ thuộc một tablespace. Một segment có thể trải trên nhiều datafile của cùng tablespace, còn một extent thì nằm trọn trong một datafile. Chi tiết ở Ngày 6.
 
@@ -138,16 +141,31 @@ Trong 19c, kiến trúc non-CDB vẫn được hỗ trợ nhưng đã **deprecat
 
 ## Sơ đồ tổng quát
 
-```text title="Instance và database"
-            +---------------------- INSTANCE ----------------------+
-            |  SGA: [Shared pool][Buffer cache][Redo log buffer]   |
- client --> |       [Large pool][Java pool][Streams pool]          |
- (user      |  Background: DBWn LGWR CKPT SMON PMON LREG ARCn MMON  |
-  process)  +---------|---------|---------|----------------------+
-    |                 v         v         v
-  server         Datafiles  Online redo  Control files   (DATABASE)
-  process (PGA)               logs
-```
+<Mermaid caption="Instance (SGA + background process) mở database (datafiles, online redo, control files). User process → server process (PGA) → instance." code={`flowchart TB
+  UP["User process<br/>(client: SQL*Plus…)"] --> SP["Server process (PGA)"]
+  SP --> INST
+  subgraph INST["INSTANCE"]
+    direction TB
+    subgraph SGA["SGA"]
+      direction LR
+      SH["Shared pool"]
+      BC["Buffer cache"]
+      RB["Redo log buffer"]
+      LP["Large · Java · Streams pool"]
+    end
+    BG["Background: DBWn · LGWR · CKPT<br/>SMON · PMON · LREG · ARCn · MMON"]
+  end
+  subgraph DBF["DATABASE"]
+    direction LR
+    DF[("Datafiles")]
+    RL[("Online redo logs")]
+    CF[("Control files")]
+  end
+  BG -- "DBWn ghi block" --> DF
+  BG -- "LGWR ghi redo" --> RL
+  BG -- "CKPT cập nhật SCN" --> CF
+`} />
+
 
 ## Lệnh và view thường dùng
 

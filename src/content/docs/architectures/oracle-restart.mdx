@@ -6,6 +6,7 @@ sidebar:
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
+import Mermaid from '../../../components/Mermaid.astro';
 
 ## Định nghĩa và khi nào dùng
 
@@ -31,17 +32,26 @@ Oracle Restart **không** cung cấp failover sang máy khác: máy hỏng thì 
 
 ## Sơ đồ
 
-```text
-   systemd --> OHASD
-                 |-- oraagent (grid)  --> ora.asm (+ASM), ora.DATA.dg, ora.LISTENER.lsnr
-                 |-- oraagent (oracle)--> ora.orcl.db, ora.orcl.app_svc.svc
-                 |-- orarootagent     --> ora.cssd (standalone)
-                 |
-   Grid home  /u01/app/19.0.0/grid      (user grid)   -- listener chạy từ đây
-   DB home    /u01/app/oracle/product/19.0.0/dbhome_1  (user oracle)
-                 |
-           Diskgroup +DATA, +FRA (ASM)
-```
+<Mermaid caption="Oracle Restart: OHASD giám sát và tự khởi động lại resource theo thứ tự phụ thuộc cssd → ASM → diskgroup → database → service." code={`flowchart TB
+  SD["systemd<br/>oracle-ohasd.service"] --> OH["OHASD<br/>(ohasd.bin)"]
+  OH --> AGG["oraagent (user grid)<br/>Grid home /u01/app/19.0.0/grid"]
+  OH --> AGO["oraagent (user oracle)<br/>DB home .../19.0.0/dbhome_1"]
+  OH --> RA["orarootagent"]
+  RA --> CSS["ora.cssd<br/>(standalone)"]
+  AGG --> ASM["ora.asm (+ASM)"]
+  CSS --> ASM
+  ASM --> DG["ora.DATA.dg · ora.FRA.dg"]
+  AGG --> LSNR["ora.LISTENER.lsnr<br/>(chạy từ Grid home)"]
+  AGO --> DB["ora.orcl.db"]
+  DG --> DB
+  DB --> SVC["ora.orcl.app_svc.svc"]
+  DG --> DISK[("Diskgroup +DATA, +FRA (ASM)")]
+  DB -. "I/O qua ASM" .-> DISK
+`} />
+
+<Aside type="note">
+Thứ tự khởi động/khởi động lại theo phụ thuộc: `ora.cssd` → `ora.asm` → diskgroup (`ora.DATA.dg`, `ora.FRA.dg`) → `ora.orcl.db` → service. Oracle Restart dừng/khởi động đúng chiều này.
+</Aside>
 
 ## Yêu cầu phần cứng và OS
 

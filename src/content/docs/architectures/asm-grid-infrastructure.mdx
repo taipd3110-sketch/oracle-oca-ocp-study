@@ -6,6 +6,7 @@ sidebar:
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
+import Mermaid from '../../../components/Mermaid.astro';
 
 ## Định nghĩa và khi nào dùng
 
@@ -35,20 +36,28 @@ Dùng khi: cần RAC hoặc Oracle Restart; muốn bỏ LVM/filesystem cho file 
 
 ## Sơ đồ
 
-```text
-     DB instance ORCL          DB instance ORCL2 (RAC)
-           |   (file I/O trực tiếp tới disk, ASM chỉ cấp "bản đồ" extent)
-           v
-     +-----------+            +-----------+
-     |  +ASM1    |  <------>  |  +ASM2    |   ASM instance mỗi node
-     +-----------+            +-----------+
-           |                        |
-   ===============================================  shared storage (SAN/iSCSI/NFS)
-   | Diskgroup DATA (NORMAL)        | Diskgroup FRA | Diskgroup OCRVOTE      |
-   |  FG1: disk1 disk2              |  disk5 disk6  |  disk7 disk8 disk9     |
-   |  FG2: disk3 disk4              |               |  (OCR + voting files)  |
-   ===============================================
-```
+<Mermaid caption="ASM: DB instance đọc/ghi file I/O thẳng xuống disk; ASM instance chỉ cấp bản đồ extent và rebalance. NORMAL redundancy mirror giữa các failure group." code={`flowchart TB
+  DB1["DB instance ORCL"]
+  DB2["DB instance ORCL2 (RAC)"]
+  ASM1["+ASM1"]
+  ASM2["+ASM2"]
+  DB1 -. "xin bản đồ extent" .-> ASM1
+  DB2 -. "xin bản đồ extent" .-> ASM2
+  ASM1 <-- "metadata · rebalance" --> ASM2
+  DB1 == "file I/O trực tiếp" ==> ST
+  DB2 == "file I/O trực tiếp" ==> ST
+  subgraph ST["Shared storage (SAN/iSCSI/NFS)"]
+    direction TB
+    subgraph DATA["Diskgroup DATA (NORMAL)"]
+      direction LR
+      FG1["FG1: disk1 · disk2"]
+      FG2["FG2: disk3 · disk4"]
+    end
+    FRA["Diskgroup FRA<br/>disk5 · disk6"]
+    OCR["Diskgroup OCRVOTE<br/>disk7 · disk8 · disk9<br/>(OCR + voting files)"]
+  end
+`} />
+
 
 Lưu ý: dữ liệu không đi qua ASM instance. DB instance đọc/ghi thẳng xuống disk; ASM chỉ quản lý metadata và rebalance.
 

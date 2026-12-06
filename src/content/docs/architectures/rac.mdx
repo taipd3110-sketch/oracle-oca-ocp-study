@@ -6,6 +6,7 @@ sidebar:
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
+import Mermaid from '../../../components/Mermaid.astro';
 
 ## Định nghĩa và khi nào dùng
 
@@ -36,23 +37,33 @@ RAC **không** bảo vệ khỏi hỏng storage dùng chung, mất cả trung t�
 
 ## Sơ đồ
 
-```text
-                      Clients  --->  rac-scan.example.com (3 IP)
-                                         |
-                 +-----------------------+-----------------------+
-                 |  SCAN listeners (phân tán trên các node)      |
-          +------v------+                                 +------v------+
-          |   rac1      |   private interconnect          |   rac2      |
-          | VIP rac1-vip|<=== 10.0.0.0/24 (Cache Fusion)==>| VIP rac2-vip|
-          | +ASM1       |                                 | +ASM2       |
-          | ORCL1       |                                 | ORCL2       |
-          | undo1/thread1                                 | undo2/thread2
-          +------|------+                                 +------|------+
-                 |                                               |
-          =================== Shared storage (ASM) ======================
-          | +OCRVOTE (OCR, voting) | +DATA (datafiles, redo) | +FRA      |
-          ================================================================
-```
+<Mermaid caption="RAC 2 node: nhiều instance cùng mở một database trên shared storage, phối hợp buffer cache qua private interconnect (Cache Fusion); SCAN phân phối kết nối." code={`flowchart TB
+  CL["Clients"] --> SCAN["SCAN: rac-scan.example.com<br/>(3 IP, DNS round-robin)"]
+  SCAN --> SL["SCAN listeners<br/>(phân tán trên các node)"]
+  SL --> N1
+  SL --> N2
+  subgraph N1["Node rac1"]
+    direction TB
+    V1["VIP rac1-vip · local listener"]
+    I1["Instance ORCL1 · +ASM1<br/>undo1 / redo thread1"]
+  end
+  subgraph N2["Node rac2"]
+    direction TB
+    V2["VIP rac2-vip · local listener"]
+    I2["Instance ORCL2 · +ASM2<br/>undo2 / redo thread2"]
+  end
+  I1 <-- "private interconnect 10 GbE<br/>Cache Fusion (GCS/GES)" --> I2
+  subgraph ST["Shared storage (ASM) — một database dùng chung"]
+    direction LR
+    OCR[("+OCRVOTE<br/>OCR, voting")]
+    DATA[("+DATA<br/>datafiles, redo")]
+    FRA[("+FRA")]
+  end
+  I1 --> ST
+  I2 --> ST
+`} />
+
+
 
 ## Yêu cầu phần cứng, mạng và OS
 

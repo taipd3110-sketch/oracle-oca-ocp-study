@@ -18,9 +18,9 @@
     "semantic_hash": ""
   },
   "package.json": {
-    "mtime": 1796463127.6254234,
-    "seen": 1796497141.3733597,
-    "ast_hash": "0aa6a4b6dee5155f59977489cb2f2b59",
+    "mtime": 1796526717.9062757,
+    "seen": 1796527332.471584,
+    "ast_hash": "eec3e5337aaba1e71ba2a15a25f0913a",
     "semantic_hash": ""
   },
   "scripts/parse-dumps/merge.py": {
@@ -570,9 +570,9 @@
     "semantic_hash": ""
   },
   "src/content/docs/lessons/oca/01-kien-truc.mdx": {
-    "mtime": 1796443689.775062,
-    "seen": 1796444115.427757,
-    "ast_hash": "04545535122c7fa48176321d927aad56",
+    "mtime": 1796527199.835367,
+    "seen": 1796527332.474973,
+    "ast_hash": "33272c3b624a226bfb9883e2f7a986a3",
     "semantic_hash": ""
   },
   "src/content/docs/lessons/oca/02-cong-cu-quan-tri.mdx": {
@@ -1212,39 +1212,39 @@
     "semantic_hash": ""
   },
   "src/content/docs/architectures/asm-grid-infrastructure.mdx": {
-    "mtime": 1796444223.1230938,
-    "seen": 1796497141.374052,
-    "ast_hash": "96b608e9291a187dfc3ac2ebefde0743",
+    "mtime": 1796527181.9313662,
+    "seen": 1796527332.4742024,
+    "ast_hash": "e93da4e267de242fd816fb7b0ceb73ca",
     "semantic_hash": ""
   },
   "src/content/docs/architectures/data-guard.mdx": {
-    "mtime": 1796444367.186087,
-    "seen": 1796497141.3740528,
-    "ast_hash": "444a1d7713a7dd1e79a26b3e6e8b2694",
+    "mtime": 1796527159.6913655,
+    "seen": 1796527332.4742033,
+    "ast_hash": "5474e77328f655686d4a1523b3d61dc3",
     "semantic_hash": ""
   },
   "src/content/docs/architectures/multitenant-cdb-pdb.mdx": {
-    "mtime": 1796444182.1124363,
-    "seen": 1796497141.3740551,
-    "ast_hash": "4d6ea1af51c7ca34e3b686417d7c5ff4",
+    "mtime": 1796527171.303366,
+    "seen": 1796527332.4742265,
+    "ast_hash": "a6ff18864c167690ab585cd37476fda2",
     "semantic_hash": ""
   },
   "src/content/docs/architectures/oracle-restart.mdx": {
-    "mtime": 1796444256.3118958,
-    "seen": 1796497141.3740559,
-    "ast_hash": "5f3da007bb0a09acea63d6b8d77ab2d8",
+    "mtime": 1796527135.5513647,
+    "seen": 1796527332.4742277,
+    "ast_hash": "3721e909b31372ce990b94a507f420e0",
     "semantic_hash": ""
   },
   "src/content/docs/architectures/rac.mdx": {
-    "mtime": 1796444313.2576337,
-    "seen": 1796497141.3740568,
-    "ast_hash": "07f2a68a3daf9e41dc0429589d0ad096",
+    "mtime": 1796527146.915365,
+    "seen": 1796527332.4742298,
+    "ast_hash": "9ea2f1e5a17ec84ec9419e9b253278ef",
     "semantic_hash": ""
   },
   "src/content/docs/architectures/single-instance.mdx": {
-    "mtime": 1796444140.1479893,
-    "seen": 1796497141.3740575,
-    "ast_hash": "060957394943c29e2a6d875742671028",
+    "mtime": 1796526902.6633563,
+    "seen": 1796527332.4742315,
+    "ast_hash": "2bdb071ac05d6efabe729001e4d6f0b1",
     "semantic_hash": ""
   },
   "src/content/docs/architectures/so-sanh-mo-hinh.md": {
@@ -1481,10 +1481,22 @@
     "ast_hash": "6a3a0bf8729cba1a705c33bd422c0be2",
     "semantic_hash": ""
   },
+  "src/components/Mermaid.astro": {
+    "mtime": 1796526895.747356,
+    "seen": 1796527332.471809,
+    "ast_hash": "a105d604d7518144ea6cea4e3393721f",
+    "semantic_hash": ""
+  },
+  "docs/reports/ux-04b-gate.md": {
+    "mtime": 1796522563.0315602,
+    "seen": 1796527332.4740992,
+    "ast_hash": "fae69ce29ff3222493ebeb46a72241d4",
+    "semantic_hash": ""
+  },
   "package-lock.json": {
-    "mtime": 1796462988.1955693,
-    "seen": 1796497141.3749294,
-    "ast_hash": "b909a5af3d5308656ce2a56a784b3307",
+    "mtime": 1796526717.9633496,
+    "seen": 1796527332.4756172,
+    "ast_hash": "50c50977ee8bb44b39ce29d98ffbf09e",
     "semantic_hash": ""
   }
 }
