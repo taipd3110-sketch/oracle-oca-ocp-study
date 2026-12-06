@@ -13,7 +13,7 @@ const LESSON_BY_TOPIC = topicLessons();
 interface Props {
   exam: keyof typeof EXAMS;
   questions: Question[];
-  onFinish: (answers: Record<string, string[]>) => void;
+  onFinish: (answers: Record<string, string[]>, durationSec?: number) => void;
   onExit: () => void;
   /** Saved in-progress exam to continue (same questions, original end time). */
   resume?: ExamState | null;
@@ -36,6 +36,7 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume, onR
   const [now, setNow] = useState(Date.now());
   const [reviewFilter, setReviewFilter] = useState<'all' | 'marked' | 'unanswered'>('all');
   const [detail, setDetail] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const stemRef = useRef<HTMLDivElement>(null);
   const endBtnRef = useRef<HTMLButtonElement>(null);
@@ -58,7 +59,13 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume, onR
   }, [phase, idx, answers, marked, end]);
 
   function begin() { setEnd(Date.now() + cfg.minutes * 60_000); setNow(Date.now()); setPhase('test'); }
-  function finish() { clearExamState(); setPhase('report'); onFinish(answers); }
+  function finish() {
+    clearExamState(); setPhase('report');
+    // Elapsed time from the original start (end = start + minutes); clamped to the exam length.
+    const full = cfg.minutes * 60;
+    const durationSec = end ? Math.min(full, Math.max(0, Math.round((Date.now() - (end - cfg.minutes * 60_000)) / 1000))) : undefined;
+    onFinish(answers, durationSec);
+  }
   function exit() { clearExamState(); onExit(); }
 
   const q = questions[idx];
@@ -173,7 +180,7 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume, onR
     <header className="sim-bar">
       <span className="sim-title">{cfg.title}</span>
       <span className={`sim-time ${left < 600 ? 'low' : ''}`} aria-live="off">Time Remaining: {fmt(left)}</span>
-      <span className="sim-count">{phase === 'test' ? `Question ${idx + 1} of ${questions.length}` : 'Review'}</span>
+      <span className="sim-count">{phase === 'test' ? `Câu ${idx + 1}/${questions.length}` : 'Xem lại'}</span>
     </header>
   );
 
@@ -225,9 +232,33 @@ export default function ExamSim({ exam, questions, onFinish, onExit, resume, onR
 
   const picked = answers[q.id] ?? [];
   const n = need(q);
+  const answeredCount = questions.length - unanswered;
   return (
     <div className="sim">
       {header}
+      <div className="sim-nav">
+        <div className="sim-nav-head">
+          <button type="button" className="sim-nav-toggle" aria-expanded={navOpen} aria-controls="sim-nav-grid"
+            onClick={() => setNavOpen(o => !o)}>
+            {navOpen ? 'Ẩn danh sách câu' : 'Danh sách câu'} ({answeredCount}/{questions.length})
+          </button>
+          <span className="sim-progress" role="progressbar" aria-valuemin={0} aria-valuemax={questions.length}
+            aria-valuenow={answeredCount} aria-label={`Đã trả lời ${answeredCount} trên ${questions.length} câu`}>
+            <i style={{ width: `${questions.length ? (answeredCount / questions.length) * 100 : 0}%` }} />
+          </span>
+        </div>
+        {navOpen && (
+          <div id="sim-nav-grid" className="sim-grid sim-nav-grid">
+            {questions.map((x, i) => (
+              <button type="button" key={x.id} onClick={() => setIdx(i)}
+                className={`cell ${answered(x) ? 'done' : 'todo'} ${marked[x.id] ? 'marked' : ''} ${i === idx ? 'current' : ''}`}
+                aria-current={i === idx ? 'true' : undefined}
+                aria-label={`Câu ${i + 1}${answered(x) ? ', đã trả lời' : ', chưa trả lời'}${marked[x.id] ? ', đã đánh dấu' : ''}${i === idx ? ', câu hiện tại' : ''}`}>
+                {i + 1}{marked[x.id] ? ' ⚑' : ''}{!answered(x) ? ' ·' : ''}</button>
+            ))}
+          </div>
+        )}
+      </div>
       <div className="sim-body" ref={bodyRef}>
         <label className="mark"><input type="checkbox" checked={!!marked[q.id]} onChange={e => setMarked({ ...marked, [q.id]: e.target.checked })} /> <span aria-hidden="true">⚑</span> Mark for Review</label>
         <div className="stem" ref={stemRef} tabIndex={-1}>{q.stem}</div>

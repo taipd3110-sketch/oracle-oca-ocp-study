@@ -12,9 +12,9 @@
     "semantic_hash": ""
   },
   "astro.config.mjs": {
-    "mtime": 1796522435.0555556,
-    "seen": 1796522532.9707868,
-    "ast_hash": "5f5d19dea662e5d9132e8f24122ecec8",
+    "mtime": 1796527779.9873877,
+    "seen": 1796528048.3996458,
+    "ast_hash": "3fb698f22041016d29db8dd850358419",
     "semantic_hash": ""
   },
   "package.json": {
@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   "src/components/ExamSim.tsx": {
-    "mtime": 1796462113.3417394,
-    "seen": 1796497141.3733695,
-    "ast_hash": "fbf140ebaf922b28337cc4c5917c94b6",
+    "mtime": 1796527737.6393862,
+    "seen": 1796528048.399877,
+    "ast_hash": "917f87501a8a7a51968d6b13a3e3e769",
     "semantic_hash": ""
   },
   "src/components/PracticePage.tsx": {
@@ -60,9 +60,9 @@
     "semantic_hash": ""
   },
   "src/components/Quiz.tsx": {
-    "mtime": 1796480950.9887295,
-    "seen": 1796497141.3733943,
-    "ast_hash": "25d389d1a1d360e72c65911ec4c386c8",
+    "mtime": 1796527714.0353854,
+    "seen": 1796528048.3999836,
+    "ast_hash": "e4d39a40ee2c85373542cc8f92fcddf0",
     "semantic_hash": ""
   },
   "src/components/RoadmapTracker.tsx": {
@@ -204,9 +204,9 @@
     "semantic_hash": ""
   },
   ".claude/skills/oracle-lesson/SKILL.md": {
-    "mtime": 1796443014.943022,
-    "seen": 1796443385.9403696,
-    "ast_hash": "41e71846099eb4ac96590e6d6d7a291a",
+    "mtime": 1796527353.3113725,
+    "seen": 1796528048.4008436,
+    "ast_hash": "42d63bb78901ae16d59b037de8434f96",
     "semantic_hash": ""
   },
   ".claude/skills/ponytail-audit/SKILL.md": {
@@ -834,9 +834,9 @@
     "semantic_hash": ""
   },
   "src/styles/practice.css": {
-    "mtime": 1796480971.5967307,
-    "seen": 1796497141.3735144,
-    "ast_hash": "524e03fdc80706508f211cbbf3dfe091",
+    "mtime": 1796527810.7593887,
+    "seen": 1796528048.4006605,
+    "ast_hash": "0fc75c1c893acfcbb3ca20f06eaa6ee4",
     "semantic_hash": ""
   },
   "tests/check-links.mjs": {
@@ -1491,6 +1491,30 @@
     "mtime": 1796522563.0315602,
     "seen": 1796527332.4740992,
     "ast_hash": "fae69ce29ff3222493ebeb46a72241d4",
+    "semantic_hash": ""
+  },
+  "src/components/HistoryPage.tsx": {
+    "mtime": 1796527769.4593873,
+    "seen": 1796528048.399879,
+    "ast_hash": "e8d0ff203e118358dc6ad9c88dbecb69",
+    "semantic_hash": ""
+  },
+  "src/components/exam-history.test.ts": {
+    "mtime": 1796527704.435385,
+    "seen": 1796528048.4000902,
+    "ast_hash": "42dae886a41d0fab832666014c24c14a",
+    "semantic_hash": ""
+  },
+  "src/components/exam-history.ts": {
+    "mtime": 1796527689.2993844,
+    "seen": 1796528048.4000924,
+    "ast_hash": "17af96ffa7f226ded597f2d3f123d4d6",
+    "semantic_hash": ""
+  },
+  "src/content/docs/luyen-thi/lich-su.mdx": {
+    "mtime": 1796527776.1953876,
+    "seen": 1796528048.4036868,
+    "ast_hash": "e9573fefb469c5a211e38d9ac9b65c84",
     "semantic_hash": ""
   },
   "package-lock.json": {

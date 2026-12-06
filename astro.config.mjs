@@ -57,7 +57,7 @@ export default defineConfig({
       },
       sidebar: [
         { label: 'Bắt đầu', items: [{ label: 'Trang chủ', slug: 'index' }, { label: 'Lộ trình 30 ngày', slug: 'roadmap' }] },
-        { label: 'Luyện thi', items: [{ label: 'Luyện tập & thi mô phỏng', slug: 'luyen-thi' }, { label: 'Nhập ngân hàng câu hỏi', slug: 'luyen-thi/admin' }] },
+        { label: 'Luyện thi', items: [{ label: 'Luyện tập & thi mô phỏng', slug: 'luyen-thi' }, { label: 'Lịch sử thi thử', slug: 'luyen-thi/lich-su' }, { label: 'Nhập ngân hàng câu hỏi', slug: 'luyen-thi/admin' }] },
         { label: 'Bài học OCA (1Z0-082)', items: [{ autogenerate: { directory: 'lessons/oca' } }] },
         { label: 'Bài học OCP (1Z0-083)', items: [{ autogenerate: { directory: 'lessons/ocp' } }] },
         { label: 'Lab thực hành', items: [{ autogenerate: { directory: 'labs' } }] },

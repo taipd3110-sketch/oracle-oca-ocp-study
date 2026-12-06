@@ -11,6 +11,7 @@ import { loadBank, BankError } from './banks';
 import { url } from '../lib/base';
 import { sessionSummary } from './session-summary';
 import { type ExamState, loadExamState, clearExamState, secondsLeft, isExpired, rebuildQuestions } from './exam-state';
+import { saveAttempt, resultMap, newAttemptId } from './exam-history';
 
 type Mode = 'practice' | 'exam' | 'wrong' | 'starred';
 
@@ -120,12 +121,18 @@ export default function Quiz({ initialExam = '1z0-082', initialTopic = '' }: Pro
     persist(p);
   }
 
-  function finishSim(ans: Record<string, string[]>) {
+  function finishSim(ans: Record<string, string[]>, durationSec?: number) {
     if (!simQs) return;
     let p = progress;
     for (const q of simQs) p = recordAnswer(p, q.id, isCorrect(q, ans[q.id] ?? []));
     const s = score(simQs, ans);
     persist({ ...p, exams: [...p.exams, { exam, date: new Date().toISOString(), pct: s.pct, correct: s.correct, total: s.total }] });
+    // Local-only rich history with per-question detail for later review (no Supabase sync by design).
+    saveAttempt({
+      id: newAttemptId(), exam, at: Date.now(), total: s.total, correct: s.correct, pct: s.pct,
+      pass: s.pct >= EXAMS[exam].passPct, durationSec, ids: simQs.map(q => q.id),
+      answers: ans, result: resultMap(simQs, ans, isCorrect),
+    });
   }
 
   function resumeSaved() {
