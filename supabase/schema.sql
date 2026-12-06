@@ -31,15 +31,27 @@ $$;
 revoke execute on function public.is_allowed() from public, anon;
 grant execute on function public.is_allowed() to authenticated;
 
+-- One policy for read+write (avoids multiple-permissive-policy on SELECT);
+-- is_allowed()/auth.uid() wrapped in (select ...) so they run once per statement (initplan), not per row.
 drop policy if exists banks_read on public.question_banks;
-create policy banks_read on public.question_banks for select to authenticated using (public.is_allowed());
 drop policy if exists banks_write on public.question_banks;
-create policy banks_write on public.question_banks for all to authenticated using (public.is_allowed()) with check (public.is_allowed());
+drop policy if exists banks_all on public.question_banks;
+create policy banks_all on public.question_banks for all to authenticated
+  using ((select public.is_allowed())) with check ((select public.is_allowed()));
 
 drop policy if exists progress_own on public.progress;
 create policy progress_own on public.progress for all to authenticated
-  using (auth.uid() = user_id and public.is_allowed())
-  with check (auth.uid() = user_id and public.is_allowed());
+  using ((select auth.uid()) = user_id and (select public.is_allowed()))
+  with check ((select auth.uid()) = user_id and (select public.is_allowed()));
+
+-- If the rls_auto_enable() event-trigger helper exists (auto-enables RLS on new public tables),
+-- keep it off the REST API surface.
+do $$ begin
+  if exists (select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+             where p.proname='rls_auto_enable' and n.nspname='public') then
+    revoke execute on function public.rls_auto_enable() from public, anon, authenticated;
+  end if;
+end $$;
 
 -- Replace with your own email (lower-case):
 -- insert into public.allowed_emails (email) values ('you@example.com');
