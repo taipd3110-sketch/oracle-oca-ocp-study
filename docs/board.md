@@ -58,6 +58,7 @@ Mọi subagent đều **query graphify trước** (`graphify query "<câu hỏi>
 | UX-03b-4 | UI/UX | Màn học bài: sidebar, Bài trước/tiếp, đánh dấu xong, tabs, code | Xong |
 | UX-03b-5 | UI/UX | Luyện đề: option/verdict/giải thích AI, thẻ thi mô phỏng | Xong |
 | UX-03b-4b | UI/UX | Tab "Lệnh liên quan" cho bài học (hoãn từ b-4) | Chờ |
+| UX-04 | UI/UX | Màn vào + phân quyền 3 mức (khách/đăng nhập/được cấp quyền) — demo trước | Chờ Tai xác nhận spec |
 | UX-03b-7 | Tester | Chụp lại 4 màn + kiểm tra bàn phím & tương phản | Xong |
 
 ## Đợt 2: Dev (từ báo cáo SA/BA/UI-UX)
